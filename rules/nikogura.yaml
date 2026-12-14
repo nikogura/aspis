@@ -190,7 +190,7 @@ rules:
       to: namedreturns
 
   - id: CONV-GO-002
-    title: Apache License Header on Every Go File
+    title: License Header on Every Go File
     tier: convention
     kind: mechanical
     scope:
@@ -199,10 +199,11 @@ rules:
       exclude: ["**/zz_generated*", "**/*.pb.go"]
     rationale: >
       Written to open-source quality means licensed to open-source quality, file by file.
+      The license itself is the repository's choice, Apache or MIT; the header is not optional.
     source: /etc/claude-code/CLAUDE.md
     check:
       type: file-header
-      pattern: '^// Copyright .* Licensed under the Apache License, Version 2\.0'
+      pattern: '(?s)\A\s*(//|/\*)\s*Copyright\b'
 
   - id: CONV-GO-003
     title: Prefer pkg Over internal
