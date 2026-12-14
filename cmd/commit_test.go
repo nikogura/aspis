@@ -97,8 +97,12 @@ func TestCommitRequiresMessageAndStagedFiles(t *testing.T) {
 
 	empty := repo.StageFiles(t, map[string]string{})
 	inDir(t, empty)
-	_, err = runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: nothing\n"))
+	var out string
+	out, err = runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: nothing\n"))
 	if !errors.Is(err, repo.ErrNothingStaged) {
 		t.Fatalf("expected ErrNothingStaged, got %v", err)
+	}
+	if strings.Contains(out, "pass") {
+		t.Fatalf("expected no pass line for an empty index, got:\n%s", out)
 	}
 }

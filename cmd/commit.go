@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/nikogura/aspis/pkg/repo"
 )
 
 //nolint:gochecknoglobals // Cobra boilerplate
@@ -37,6 +39,10 @@ func runCommit(cmd *cobra.Command) (err error) {
 	var v verdict
 	v, err = judge(cmd, commitMessageFile)
 	if err != nil {
+		return err
+	}
+	if len(v.change.Files) == 0 {
+		err = repo.ErrNothingStaged
 		return err
 	}
 	out := cmd.OutOrStdout()

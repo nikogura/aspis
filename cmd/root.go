@@ -20,7 +20,8 @@ var rootCmd = &cobra.Command{
 	Long: `Aspis stands between an author, human or agent, and the commit. It runs the
 repository's own checks, then the standards those checks cannot express, and it
 commits only on green. The author never certifies its own work.`,
-	SilenceUsage: true,
+	SilenceUsage:  true,
+	SilenceErrors: true,
 }
 
 // Execute runs the root command and exits non-zero on failure.
