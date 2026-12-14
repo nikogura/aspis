@@ -1,0 +1,244 @@
+// Copyright 2026 Nik Ogura. Licensed under the Apache License, Version 2.0.
+// See the LICENSE file for the full text.
+
+package verify
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
+)
+
+// signer is a throwaway identity with its armored public key block and a signing function.
+type signer struct {
+	entity *openpgp.Entity
+	public string
+}
+
+func newSigner(t *testing.T, name string) (s signer) {
+	t.Helper()
+	entity, err := openpgp.NewEntity(name, "test", name+"@example.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, err := armor.Encode(&buf, openpgp.PublicKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = entity.Serialize(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = signer{entity: entity, public: buf.String()}
+	return s
+}
+
+func (s signer) sign(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // test fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sig bytes.Buffer
+	err = openpgp.ArmoredDetachSign(&sig, s.entity, bytes.NewReader(data), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(path+SignatureSuffix, sig.Bytes(), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, path string, content string) {
+	t.Helper()
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func digest(content string) (sha string) {
+	sum := sha256.Sum256([]byte(content))
+	sha = hex.EncodeToString(sum[:])
+	return sha
+}
+
+func attestation(name string, sha string) (doc string) {
+	doc = `{"_type":"` + StatementTypeV1 + `","predicateType":"` + PredicateTypeSLSAProvenanceV1 +
+		`","subject":[{"name":"` + name + `","digest":{"sha256":"` + sha + `"}}],"predicate":{"buildType":"test"}}`
+	return doc
+}
+
+// fixture lays out an artifact with every sidecar signed by the trusted identity.
+func fixture(t *testing.T) (artifact string, policy Policy, trusted signer) {
+	t.Helper()
+	dir := t.TempDir()
+	trusted = newSigner(t, "trusted")
+	stranger := newSigner(t, "stranger")
+	artifact = filepath.Join(dir, "tool")
+	write(t, artifact, "binary bytes\n")
+	write(t, artifact+ChecksumSuffix, digest("binary bytes\n")+"  tool\n")
+	trusted.sign(t, artifact)
+	write(t, artifact+AttestationSuffix, attestation("tool", digest("binary bytes\n")))
+	trusted.sign(t, artifact+AttestationSuffix)
+	truststore := filepath.Join(dir, "truststore.asc")
+	write(t, truststore, stranger.public+trusted.public)
+	policy = Policy{Truststore: truststore, Checksum: ModeRequired, Signature: ModeRequired, Attestation: ModeRequired}
+	return artifact, policy, trusted
+}
+
+func TestVerifyAllLegsPass(t *testing.T) {
+	t.Parallel()
+
+	artifact, policy, _ := fixture(t)
+	rep, err := Verify(artifact, policy)
+	if err != nil {
+		t.Fatalf("expected every leg to pass, got %v", err)
+	}
+	for name, leg := range map[string]Leg{"checksum": rep.Checksum, "signature": rep.Signature, "attestation": rep.Attestation} {
+		if !leg.Present || !leg.OK {
+			t.Errorf("%s: expected present and ok, got %+v", name, leg)
+		}
+	}
+	if !strings.HasPrefix(rep.Signer, "trusted") {
+		t.Errorf("expected the trusted identity as signer, got %q", rep.Signer)
+	}
+}
+
+func TestVerifyRefusesBrokenSidecars(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		break_ func(t *testing.T, artifact string, trusted signer)
+		want   string
+	}{
+		{"wrong checksum", func(t *testing.T, a string, _ signer) {
+			t.Helper()
+			write(t, a+ChecksumSuffix, digest("other")+"\n")
+		}, "does not match"},
+		{"empty checksum", func(t *testing.T, a string, _ signer) {
+			t.Helper()
+			write(t, a+ChecksumSuffix, "\n")
+		}, "empty"},
+		{"signature by a stranger", func(t *testing.T, a string, _ signer) {
+			t.Helper()
+			newSigner(t, "stranger").sign(t, a)
+		}, "not by an identity in the truststore"},
+		{"artifact changed after signing", func(t *testing.T, a string, _ signer) {
+			t.Helper()
+			write(t, a, "tampered\n")
+			write(t, a+ChecksumSuffix, digest("tampered\n")+"\n")
+		}, "not by an identity"},
+		{"attestation for another digest", func(t *testing.T, a string, trusted signer) {
+			t.Helper()
+			write(t, a+AttestationSuffix, attestation("tool", digest("other")))
+			trusted.sign(t, a+AttestationSuffix)
+		}, "bound to sha256"},
+		{"attestation for another name", func(t *testing.T, a string, trusted signer) {
+			t.Helper()
+			write(t, a+AttestationSuffix, attestation("other", digest("binary bytes\n")))
+			trusted.sign(t, a+AttestationSuffix)
+		}, "subject is"},
+		{"attestation unsigned", func(t *testing.T, a string, _ signer) {
+			t.Helper()
+			err := os.Remove(a + AttestationSuffix + SignatureSuffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "attestation signature"},
+		{"attestation wrong type", func(t *testing.T, a string, trusted signer) {
+			t.Helper()
+			write(t, a+AttestationSuffix, strings.Replace(attestation("tool", digest("binary bytes\n")), "Statement/v1", "Statement/v0.1", 1))
+			trusted.sign(t, a+AttestationSuffix)
+		}, "attestation type"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			artifact, policy, trusted := fixture(t)
+			tc.break_(t, artifact, trusted)
+			_, err := Verify(artifact, policy)
+			if !errors.Is(err, ErrVerification) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected a verification error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestVerifyModes(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bare := filepath.Join(dir, "bare")
+	write(t, bare, "no sidecars\n")
+
+	optional := DefaultPolicy()
+	rep, err := Verify(bare, optional)
+	if err != nil || rep.Checksum.Present || rep.Signature.Present || rep.Attestation.Present {
+		t.Fatalf("expected an unadorned artifact to pass under optional, got %+v %v", rep, err)
+	}
+
+	off := Policy{Checksum: ModeOff, Signature: ModeOff, Attestation: ModeOff}
+	write(t, bare+ChecksumSuffix, digest("wrong")+"\n")
+	_, err = Verify(bare, off)
+	if err != nil {
+		t.Fatalf("expected off to ignore a broken sidecar, got %v", err)
+	}
+	_, err = Verify(bare, optional)
+	if !errors.Is(err, ErrVerification) {
+		t.Fatalf("expected optional to refuse a present broken sidecar, got %v", err)
+	}
+
+	required := Policy{Checksum: ModeOff, Signature: ModeRequired, Attestation: ModeOff}
+	_, err = Verify(bare, required)
+	if !errors.Is(err, ErrVerification) || !strings.Contains(err.Error(), "required and absent") {
+		t.Fatalf("expected required to refuse an absent sidecar, got %v", err)
+	}
+}
+
+func TestLoadPolicy(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	p, err := LoadPolicy(filepath.Join(dir, "absent.yaml"))
+	if err != nil || p != DefaultPolicy() {
+		t.Fatalf("expected the default policy for a missing file, got %+v %v", p, err)
+	}
+
+	cfg := filepath.Join(dir, "config.yaml")
+	write(t, cfg, "verify:\n  truststore: /x/keys.asc\n  signature: required\n")
+	p, err = LoadPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Truststore != "/x/keys.asc" || p.Signature != ModeRequired || p.Checksum != ModeOptional {
+		t.Fatalf("expected an overlay on the default, got %+v", p)
+	}
+
+	write(t, cfg, "verify:\n  attestation: requird\n")
+	_, err = LoadPolicy(cfg)
+	if !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("expected a typo to be refused, got %v", err)
+	}
+
+	write(t, cfg, "verify: [\n")
+	_, err = LoadPolicy(cfg)
+	if err == nil {
+		t.Fatal("expected malformed yaml to be refused")
+	}
+}

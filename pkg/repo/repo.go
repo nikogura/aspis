@@ -32,6 +32,15 @@ type Config struct {
 	Enabled []string `yaml:"enabled"`
 	// Ecosystems adds to or overrides the detected ecosystems.
 	Ecosystems []string `yaml:"ecosystems"`
+	// Checks are the repository's own oracle: commands that must exit zero before a change may
+	// land. Each runs through sh -c at the repository root.
+	Checks []Command `yaml:"checks"`
+}
+
+// Command is one named shell command in the repository's oracle.
+type Command struct {
+	Name string `yaml:"name"`
+	Run  string `yaml:"run"`
 }
 
 // Exception is one recorded waiver of a rule.
@@ -57,6 +66,7 @@ type Change struct {
 	Ecosystems map[string]bool
 	Enabled    map[string]bool
 	Exceptions []Exception
+	Checks     []Command
 	contents   map[string][]byte
 }
 
@@ -89,6 +99,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	if err != nil {
 		return c, err
 	}
+	c.Checks = cfg.Checks
 	c.Enabled = make(map[string]bool, len(cfg.Enabled))
 	for _, e := range cfg.Enabled {
 		c.Enabled[e] = true

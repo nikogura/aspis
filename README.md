@@ -62,13 +62,32 @@ A rule has an identifier, a tier, a scope, a rationale, and a kind:
 - **Taste** is the owning organisation's, labelled as such and separable, so another organisation adopts the
   first two tiers and writes its own third.
 
-The rules that ship with this repository are the author's. They are an example of the format, not a
-requirement of the tool.
+Two rule sets ship with this repository:
+
+- `rules/base.yaml` is what any maintainer would accept without argument: the repository's own checks pass,
+  no secrets in the tree, the gate's configuration is human-only, DCO where the repository enables it. It is
+  the default `make install` puts in place.
+- `rules/nikogura.yaml` is the author's complete house set, and what this repository is held to. It is an
+  example of how to write one, not a requirement of the tool. Nothing in the binary knows a license header,
+  a commit subject form, or a forbidden path; every one of those is a regex or a glob in a rule, and the set
+  installed on a machine is the operator's choice.
+
+## Installation
+
+```
+make build                                    # bin/aspis, for development; commit refuses to run from here
+sudo make install                             # the base rule set
+sudo make install RULES=rules/nikogura.yaml   # a house rule set
+```
+
+Install places the root-owned binary at `/usr/local/bin/aspis`, the rule set at `/etc/aspis/rules.yaml`, and,
+if none exists yet, the configuration at `/etc/aspis/config.yaml`. `check` reads rules from `/etc/aspis/rules.yaml`
+or the path in `--rules` or `ASPIS_RULES`; `commit` reads only the installed set. The working tree is never
+a default. During development pass `--rules rules/nikogura.yaml` to `check`.
 
 ## Usage
 
-Build with `make build`; the binary lands in `bin/aspis`. Run it from inside the repository whose staged
-change is to be judged. The rule set defaults to `rules/aspis.yaml` or the path in `ASPIS_RULES`.
+Run aspis from inside the repository whose staged change is to be judged.
 
 ```
 aspis check                          # judge the staged files
@@ -76,15 +95,77 @@ aspis check --message msg.txt -v     # also judge the commit message; list waive
 aspis check --format json            # the same report as a document, for agents and tooling
 aspis commit -F msg.txt              # judge, then commit with a sign-off only on green
 aspis rules list                     # show the mounted rule set
+aspis verify                         # prove the installed proctor: ownership, checksum, signature, attestation
 ```
 
 `check` and `commit` exit 0 on a pass and 100 when a finding stands. `commit` never records a change that
 did not pass, and always adds `Signed-off-by` under the operator's git identity; signing follows the
 repository's git configuration.
 
-Per-repository configuration lives in `.aspis.yaml` (gates to enable, such as `dco` or `public`) and
-waivers in `.aspis/exceptions.yaml`, each with a rule, an optional path glob, a reason, and an optional
-expiry. Waived findings are reported, never hidden.
+Per-repository configuration lives in `.aspis.yaml`:
+
+```yaml
+enabled: [dco]              # optional gates this repository turns on
+checks:                     # the repository's own oracle; every command must exit zero
+  - name: lint
+    run: make lint
+  - name: test
+    run: make test
+```
+
+A repository that configures no checks falls back to `make lint` and `make test` when it has a Makefile,
+and is refused when it has neither: a check that is not run is a comment. Waivers live in
+`.aspis/exceptions.yaml`, each with a rule, an optional path glob, a reason, and an optional expiry. Waived
+findings are reported, never hidden.
+
+Fixtures that look like secrets, such as a test that proves the secrets rule fires, are generated at run time,
+not checked in. Keys are cheap. The secrets rule carries no inline allow marker, since the author of a change
+could put one beside a real key; the one channel for material that cannot be generated is the exceptions file,
+which is human-only. Never widen the rule's scope to skip test files: that is where real secrets leak.
+
+## Verification
+
+Before `commit` records anything, the binary and the installed rule set are verified the way
+[dbt](https://github.com/nikogura/dbt) verifies the tools it fetches: by checksum, by detached PGP signature
+against a truststore, and by a signed in-toto attestation bound to the artifact's sha256. Each leg looks for
+a sidecar beside the artifact (`.sha256`, `.asc`, `.att.json` with its own `.asc`), and each is switchable in
+`/etc/aspis/config.yaml`:
+
+```yaml
+verify:
+  truststore: /etc/aspis/truststore.asc   # armored public key blocks, as gpg --export --armor writes them
+  checksum: optional
+  signature: optional
+  attestation: optional
+```
+
+`off` never looks. `optional`, the default, verifies a sidecar when present, refuses when it is present and
+broken, and passes when it is absent. `required` refuses when it is absent. A typo in the policy is refused,
+never relaxed. `make checksums` writes the checksum sidecars; signing is the operator's act with their own
+key, and `make install` carries any sidecars it finds along. `aspis verify` runs the same checks and reports
+them, so an installation can be proven before it is relied on.
+
+## Guarding the Guard
+
+A proctor the examinee can rebuild is no proctor. The trust boundary is the write boundary of the user the
+agent runs as, and every piece of the gate sits on the far side of it:
+
+- **The binary** is root-owned at `/usr/local/bin/aspis`, mode 0755. `aspis commit` verifies this itself before
+  it records anything: the executable must be outside the repository under judgement, owned by another user,
+  and not writable by group or others. A `bin/aspis` built in the tree can `check`, but never `commit`.
+- **The rule set** is root-owned at `/etc/aspis/rules.yaml`. `commit` reads only that set: no flag and no
+  environment variable redirects it, since a path the author chooses is a path the author can write. The
+  configuration and truststore are held to the same ownership test.
+- **The gate's own configuration** is human-only (INV-009). A change touching `.aspis.yaml`, `.aspis/`, or
+  `rules/*.yaml` is refused by `aspis commit` and lands only by a human running git directly. A change to
+  the standard is not a change under it.
+- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
+  allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
+  binary in a writable tree, not from source. Install it through managed settings under `/etc/claude-code`,
+  root-owned, not `~/.claude`, which the agent can write. The hook has its own test cases, run by `make test`.
+
+What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
+the tests, which the author can edit along with the code. That is what the second reader is for.
 
 ## Status
 

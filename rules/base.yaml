@@ -1,0 +1,80 @@
+# The base rule set: what any maintainer would accept without argument.
+#
+# This is the set aspis installs by default. Everything that is house style, however strongly
+# held, lives in a separate set; see rules/nikogura.yaml for a complete example of one. A rule
+# belongs here only when a repository with no opinion of its own would still want it.
+#
+# Every rule carries: id, title, tier, kind, scope, rationale, source, and either a check (for
+# mechanical rules) or guidance (for reader rules).
+
+version: 1
+
+rules:
+  - id: INV-001
+    title: The Repository's Own Checks Pass
+    tier: invariant
+    kind: mechanical
+    scope: {}
+    rationale: >
+      Every repository declares its own oracle in .aspis.yaml: the commands that must exit zero
+      before a change may land. Aspis never knows the language; it knows that those commands
+      pass. A repository that declares none, and has no Makefile to fall back on, is refused: a
+      check that is not run is a comment that claims to be enforced.
+    source: aspis design
+    check:
+      type: repo-checks
+      default:
+        - name: lint
+          run: make lint
+        - name: test
+          run: make test
+
+  - id: INV-005
+    title: Developer Certificate of Origin
+    tier: invariant
+    kind: mechanical
+    scope:
+      commit: true
+      enabled_by: dco
+    rationale: >
+      A sign-off is the author's statement that they have the right to submit the change under
+      the project's license. Where a project requires it, every commit carries it.
+    source: https://developercertificate.org
+    check:
+      type: commit-trailer-required
+      pattern: '^Signed-off-by: .+ <.+@.+>$'
+
+  - id: INV-006
+    title: No Secrets in the Tree
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**"]
+    rationale: >
+      A credential in a commit is a credential published, however private the repository looks
+      today. Rotation is the only remedy, and it is always more expensive than the check.
+    source: aspis design
+    check:
+      type: regex-forbid
+      patterns:
+        - '-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----'
+        - '\bAKIA[0-9A-Z]{16}\b'
+        - '\bxox[baprs]-[0-9A-Za-z-]{10,}\b'
+        - '\bsk-ant-[0-9A-Za-z_-]{20,}\b'
+        - '\bghp_[0-9A-Za-z]{36}\b'
+
+  - id: INV-009
+    title: Gate Configuration Is Human-Only
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**"]
+    rationale: >
+      The files that decide what the gate accepts are never changed by the gate's own path. A
+      change that touches the repository's aspis configuration or its exceptions is refused by
+      aspis commit and lands only by a human running git directly, where it is read as what it
+      is: a change to the standard, not a change under it.
+    source: aspis design, "guard the guard"
+    check:
+      type: path-forbid
+      paths: [".aspis.yaml", ".aspis/**"]

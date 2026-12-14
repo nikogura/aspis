@@ -14,7 +14,7 @@ func TestRulesListShippedSet(t *testing.T) {
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&out)
-	rootCmd.SetArgs([]string{"rules", "list", "--rules", filepath.Join("..", "rules", "aspis.yaml")})
+	rootCmd.SetArgs([]string{"rules", "list", "--rules", filepath.Join("..", "rules", "nikogura.yaml")})
 
 	err := rootCmd.Execute()
 	if err != nil {

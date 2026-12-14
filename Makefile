@@ -5,7 +5,7 @@ BIN := bin
 GOLANGCI_LINT := $(BIN)/golangci-lint
 NAMEDRETURNS  := $(BIN)/namedreturns
 
-.PHONY: all build test lint deps clean
+.PHONY: all build test test-hook lint deps clean install checksums
 
 all: lint test build
 
@@ -13,8 +13,12 @@ build:
 	mkdir -p $(BIN)
 	CGO_ENABLED=0 go build -trimpath -o $(BIN)/aspis .
 
-test:
+test: test-hook
 	go test -race -count=1 -cover ./...
+
+# The Claude Code hook is code too.
+test-hook:
+	bash scripts/claude-code-hook_test.sh
 
 lint: deps
 	@echo "Running namedreturns linter..."
@@ -34,3 +38,33 @@ $(NAMEDRETURNS):
 
 clean:
 	rm -rf $(BIN)
+
+# Install the proctor where the author of a change cannot rewrite it: a root-owned binary, rule
+# set, and configuration, mode 0755/0644. Run as root (sudo make install). RULES selects the
+# rule set; the base set is the default, a house set is an explicit choice:
+#   sudo make install RULES=rules/nikogura.yaml
+# Sidecars beside the binary (bin/aspis.sha256, .asc, .att.json, .att.json.asc) and the rule set
+# are installed when present; see README.md, "Verification". The config is installed only when
+# absent, so an operator's policy survives a reinstall. The hook is installed separately.
+PREFIX ?= /usr/local
+ETC ?= /etc/aspis
+RULES ?= rules/base.yaml
+SIDECARS := .sha256 .asc .att.json .att.json.asc
+install: build
+	install -d $(PREFIX)/bin $(ETC)
+	install -m 0755 $(BIN)/aspis $(PREFIX)/bin/aspis
+	install -m 0644 $(RULES) $(ETC)/rules.yaml
+	test -f $(ETC)/config.yaml || install -m 0644 etc/config.yaml $(ETC)/config.yaml
+	for s in $(SIDECARS); do \
+		test -f $(BIN)/aspis$$s && install -m 0644 $(BIN)/aspis$$s $(PREFIX)/bin/aspis$$s; \
+		test -f $(RULES)$$s && install -m 0644 $(RULES)$$s $(ETC)/rules.yaml$$s; \
+		true; \
+	done
+
+# Write the checksum sidecars for the binary and the chosen rule set. Signing is the operator's
+# act, with their own key:
+#   gpg --armor --detach-sign bin/aspis
+#   gpg --armor --detach-sign $(RULES)
+checksums: build
+	cd $(BIN) && sha256sum aspis > aspis.sha256
+	cd $(dir $(RULES)) && sha256sum $(notdir $(RULES)) > $(notdir $(RULES)).sha256

@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,14 +43,14 @@ func runCommitCommand(t *testing.T, args ...string) (out string, err error) {
 }
 
 func TestCommitRefusesAndLeavesNothingBehind(t *testing.T) {
-	rules := shippedRules(t)
+	trustProctor(t)
 	root := repo.StageFiles(t, map[string]string{
 		"go.mod":   "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go": "package a\n",
 		"Makefile": "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
-	out, err := runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: add a\n"))
+	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat: add a\n"))
 	if !errors.Is(err, ErrFindings) {
 		t.Fatalf("expected the commit to be refused, got %v\n%s", err, out)
 	}
@@ -61,7 +63,7 @@ func TestCommitRefusesAndLeavesNothingBehind(t *testing.T) {
 }
 
 func TestCommitRecordsGreenChangeWithSignoff(t *testing.T) {
-	rules := shippedRules(t)
+	trustProctor(t)
 	root := repo.StageFiles(t, map[string]string{
 		"go.mod":        "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go":      apacheHeader + "package a\n",
@@ -69,7 +71,7 @@ func TestCommitRecordsGreenChangeWithSignoff(t *testing.T) {
 		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
-	out, err := runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
+	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v\n%s", err, out)
 	}
@@ -86,11 +88,11 @@ func TestCommitRecordsGreenChangeWithSignoff(t *testing.T) {
 }
 
 func TestCommitRequiresMessageAndStagedFiles(t *testing.T) {
-	rules := shippedRules(t)
+	trustProctor(t)
 	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
 	inDir(t, root)
 	commitMessageFile = ""
-	_, err := runCommitCommand(t, "--rules", rules)
+	_, err := runCommitCommand(t)
 	if !errors.Is(err, ErrNoMessage) {
 		t.Fatalf("expected ErrNoMessage, got %v", err)
 	}
@@ -98,11 +100,43 @@ func TestCommitRequiresMessageAndStagedFiles(t *testing.T) {
 	empty := repo.StageFiles(t, map[string]string{})
 	inDir(t, empty)
 	var out string
-	out, err = runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: nothing\n"))
+	out, err = runCommitCommand(t, "-F", repo.MessageFile(t, "feat: nothing\n"))
 	if !errors.Is(err, repo.ErrNothingStaged) {
 		t.Fatalf("expected ErrNothingStaged, got %v", err)
 	}
 	if strings.Contains(out, "pass") {
 		t.Fatalf("expected no pass line for an empty index, got:\n%s", out)
+	}
+}
+
+// trustProctor lets in-process tests, which run from a writable test binary, exercise commit
+// against the shipped house rules. It restores the real check and paths afterwards.
+func trustProctor(t *testing.T) {
+	t.Helper()
+	previousCheck := trustCheck
+	previousRules := installedRules
+	previousConfig := installedConfig
+	trustCheck = func(_ io.Writer, _ string) (err error) { return err }
+	installedRules = shippedRules(t)
+	installedConfig = filepath.Join(t.TempDir(), "absent.yaml")
+	t.Cleanup(func() {
+		trustCheck = previousCheck
+		installedRules = previousRules
+		installedConfig = previousConfig
+	})
+}
+
+func TestCommitRefusesUntrustedProctor(t *testing.T) {
+	previousRules := installedRules
+	installedRules = shippedRules(t)
+	t.Cleanup(func() { installedRules = previousRules })
+	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
+	inDir(t, root)
+	_, err := runCommitCommand(t, "-F", repo.MessageFile(t, "docs: add a readme\n"))
+	if !errors.Is(err, repo.ErrUntrustedProctor) {
+		t.Fatalf("expected the test binary to be refused as a proctor, got %v", err)
+	}
+	if log := gitLog(t, root); log != "" {
+		t.Fatalf("expected no commit, got log:\n%s", log)
 	}
 }

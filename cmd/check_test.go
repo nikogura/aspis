@@ -16,7 +16,7 @@ import (
 func shippedRules(t *testing.T) (path string) {
 	t.Helper()
 	var err error
-	path, err = filepath.Abs(filepath.Join("..", "rules", "aspis.yaml"))
+	path, err = filepath.Abs(filepath.Join("..", "rules", "nikogura.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,6 +24,7 @@ func shippedRules(t *testing.T) (path string) {
 }
 
 func inDir(t *testing.T, dir string) {
+	resetCommandState()
 	t.Helper()
 	t.Chdir(dir)
 }
@@ -80,4 +81,37 @@ func TestCheckOutsideRepository(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "staged change") {
 		t.Fatalf("expected a staged-change error outside a repository, got %v", err)
 	}
+}
+
+// TestCheckSecretsRule proves INV-006 against the shipped rules. The fixture is built at run
+// time, so nothing secret-shaped sits in the tree: keys are cheap, and the secrets rule has no
+// inline marker to waive it, by design.
+func TestCheckSecretsRule(t *testing.T) {
+	rules := shippedRules(t)
+	fixture := "AKIA" + strings.Repeat("0", 16)
+	root := repo.StageFiles(t, map[string]string{
+		"config.txt": "key = " + fixture + "\n",
+		"Makefile":   "lint:\n\t@true\ntest:\n\t@true\n",
+	})
+	inDir(t, root)
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs([]string{"check", "--rules", rules})
+	err := rootCmd.Execute()
+	if !errors.Is(err, ErrFindings) {
+		t.Fatalf("expected the generated key to be refused, got %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "config.txt:1: INV-006") || strings.Count(out.String(), "INV-006") != 1 {
+		t.Fatalf("expected exactly one INV-006 finding, on config.txt, got:\n%s", out.String())
+	}
+}
+
+// resetCommandState clears the flag values cobra keeps between Execute calls in one process,
+// so each test starts from the command line it sets and nothing else.
+func resetCommandState() {
+	checkMessageFile = ""
+	checkVerbose = false
+	checkFormat = "text"
+	commitMessageFile = ""
 }

@@ -60,12 +60,17 @@ func writeRuleTable(cmd *cobra.Command, set aspis.RuleSet) (err error) {
 	return err
 }
 
+// InstalledRules is where the rule set lives on a machine the proctor is installed on: a path
+// the author of a change cannot write.
+const InstalledRules = "/etc/aspis/rules.yaml"
+
 // defaultRulesPath is the rule set used when no --rules flag is given: ASPIS_RULES, or the
-// set shipped with the repository.
+// installed set. The working tree is never a default; a rule set the author can edit is no
+// standard. Development passes --rules rules/nikogura.yaml explicitly.
 func defaultRulesPath() (path string) {
 	path = os.Getenv("ASPIS_RULES")
 	if path == "" {
-		path = "rules/aspis.yaml"
+		path = InstalledRules
 	}
 	return path
 }

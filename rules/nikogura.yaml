@@ -22,16 +22,20 @@ rules:
     title: The Repository's Own Checks Pass
     tier: invariant
     kind: mechanical
-    scope:
-      requires: [Makefile]
+    scope: {}
     rationale: >
-      Every repository declares its own oracle. Aspis never knows the language; it knows that
-      `make lint` and `make test` exit zero. A check that is not run is a comment that claims to
-      be enforced.
+      Every repository declares its own oracle in .aspis.yaml: the commands that must exit zero
+      before a change may land. Aspis never knows the language; it knows that those commands
+      pass. A repository that declares none, and has no Makefile to fall back on, is refused: a
+      check that is not run is a comment that claims to be enforced.
     source: blog/generation-ships, blog/engineering-standards
     check:
-      type: make-targets
-      targets: [lint, test]
+      type: repo-checks
+      default:
+        - name: lint
+          run: make lint
+        - name: test
+          run: make test
 
   - id: INV-002
     title: No Floating Versions
@@ -148,6 +152,22 @@ rules:
     check:
       type: regex-forbid
       patterns_from: "${ASPIS_CONTEXT}/forbidden-terms.txt"
+
+  - id: INV-009
+    title: Gate Configuration Is Human-Only
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**"]
+    rationale: >
+      The files that decide what the gate accepts are never changed by the gate's own path. A change
+      that touches the repository's aspis configuration, its exceptions, or the shipped rule set is
+      refused by aspis commit and lands only by a human running git directly, where it is read as what
+      it is: a change to the standard, not a change under it.
+    source: design, "guard the guard"
+    check:
+      type: path-forbid
+      paths: [".aspis.yaml", ".aspis/**", "rules/*.yaml"]
 
   # ---------------------------------------------------------------- conventions
 
@@ -307,11 +327,28 @@ rules:
       paths: ["**/*.go", "**/*.ts", "**/*.py", "**/*.rs", "**/*.yaml", "**/*.yml"]
     rationale: >
       A first-time reader inherits the design, not the path to it. Threat and design rationale
-      stays. Contrasts against an approach already abandoned go.
+      stays. Contrasts against an approach already abandoned go. An alternative that was weighed
+      and rejected is design, not journey: it stays, named with its reason (TASTE-008).
     source: memory/no-screwup-log-in-comments
     guidance: >
       Flag comments that describe what the code is not, what it used to be, or why an earlier
       version was wrong. Quote the comment and propose the declarative replacement.
+
+  - id: TASTE-008
+    title: Name the Path Not Taken
+    tier: taste
+    kind: reader
+    scope:
+      paths: ["**/*.go", "**/*.ts", "**/*.py", "**/*.rs", "**/*.yaml", "**/*.yml", "**/*.md"]
+    rationale: >
+      Where a choice had a plausible alternative, the comment or document names the alternative
+      and why it lost. The next reader then inherits the trade-off, not just the winner, and does
+      not re-run the argument. Distinct from a wrong turn, which is journey and goes (TASTE-005).
+    source: conversation 2026-12-14, memory/no-screwup-log-in-comments
+    guidance: >
+      Flag a non-obvious design choice with no note of the alternative considered: a dependency
+      taken or avoided, a boundary placed, a format chosen, a check made strict or lenient. Ask for
+      one sentence naming the path not taken and the reason. Do not flag the obvious.
 
   - id: TASTE-006
     title: Simplicity Over Cleverness

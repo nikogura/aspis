@@ -1,4 +1,9 @@
-# aspis configuration for this repository.
-# Optional gates turned on here: dco requires a Signed-off-by trailer on every commit.
+# aspis configuration for this repository. Gates turned on: dco requires a Signed-off-by trailer.
+# Checks are the oracle every change must pass; they replace the Makefile default.
 enabled:
   - dco
+checks:
+  - name: lint
+    run: make lint
+  - name: test
+    run: make test

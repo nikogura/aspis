@@ -10,9 +10,10 @@ import (
 	"os/exec"
 )
 
-// runMake runs one make target in dir and returns its combined output.
-func runMake(ctx context.Context, dir string, target string) (out string, err error) {
-	cmd := exec.CommandContext(ctx, "make", target)
+// runCommand runs one oracle command through sh -c in dir and returns its combined output.
+// The shell is the contract: a check is whatever the repository would type to run it.
+func runCommand(ctx context.Context, dir string, command string) (out string, err error) {
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -20,7 +21,7 @@ func runMake(ctx context.Context, dir string, target string) (out string, err er
 	err = cmd.Run()
 	out = buf.String()
 	if err != nil {
-		err = fmt.Errorf("make %s: %w", target, err)
+		err = fmt.Errorf("%s: %w", command, err)
 		return out, err
 	}
 	return out, err

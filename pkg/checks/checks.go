@@ -67,7 +67,7 @@ func DefaultRegistry() (reg Registry) {
 		"commit-subject":               commitSubject{},
 		"commit-trailer-forbidden":     commitTrailerForbidden{},
 		"commit-trailer-required":      commitTrailerRequired{},
-		"make-targets":                 makeTargets{},
+		"repo-checks":                  repoChecks{},
 		"paired-change":                pairedChange{},
 		"term-frequency":               termFrequency{},
 		"markdown-headings-title-case": markdownHeadings{},

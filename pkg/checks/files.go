@@ -292,20 +292,36 @@ func firstLowercasePrincipalWord(heading string) (offender string) {
 	return offender
 }
 
-// makeTargets runs the repository's own oracle: each named make target, in order, must exit
-// zero. The first failing target is the finding; its output is the reproduction.
-type makeTargets struct{}
+// repoChecks runs the repository's own oracle: the commands configured in .aspis.yaml, or the
+// rule's default when the repository configures none and has a Makefile. Each must exit zero,
+// in order; the first failure is the finding and its command is the reproduction. A repository
+// with no oracle at all is a finding too: a check that is not run is a comment.
+type repoChecks struct{}
 
-func (makeTargets) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
-	for _, target := range rule.Check.Targets {
-		out, runErr := runMake(ctx, chg.Root, target)
+func (repoChecks) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	commands := chg.Checks
+	source := repo.ConfigFile
+	if len(commands) == 0 && chg.HasFile("Makefile") {
+		commands = rule.Check.Default
+		source = "Makefile"
+	}
+	if len(commands) == 0 {
+		findings = append(findings, Finding{
+			Path:         repo.ConfigFile,
+			Message:      "the repository declares no checks and has no Makefile; add a checks list to " + repo.ConfigFile,
+			Reproduction: "test -f " + repo.ConfigFile + " && grep -A2 '^checks:' " + repo.ConfigFile,
+		})
+		return findings, err
+	}
+	for _, c := range commands {
+		out, runErr := runCommand(ctx, chg.Root, c.Run)
 		if runErr == nil {
 			continue
 		}
 		findings = append(findings, Finding{
-			Path:         "Makefile",
-			Message:      fmt.Sprintf("make %s failed: %s", target, lastLines(out, 5)),
-			Reproduction: "make " + target,
+			Path:         source,
+			Message:      fmt.Sprintf("check %q (%s) failed: %s", c.Name, c.Run, lastLines(out, 5)),
+			Reproduction: c.Run,
 		})
 		break
 	}

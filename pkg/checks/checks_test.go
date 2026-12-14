@@ -142,24 +142,6 @@ func TestMarkdownHeadings(t *testing.T) {
 	}
 }
 
-func TestMakeTargets(t *testing.T) {
-	t.Parallel()
-
-	rule := mechanical("O", aspis.Check{Type: "make-targets", Targets: []string{"lint", "test"}}, aspis.Scope{Requires: []string{"Makefile"}})
-	passing := run(t, rule, map[string]string{"Makefile": "lint:\n\t@true\ntest:\n\t@true\n"}, "")
-	if len(passing.Findings) != 0 {
-		t.Fatalf("expected a passing oracle, got %+v", passing.Findings)
-	}
-	failing := run(t, rule, map[string]string{"Makefile": "lint:\n\t@echo broken; false\ntest:\n\t@true\n"}, "")
-	if len(failing.Findings) != 1 || failing.Findings[0].Reproduction != "make lint" {
-		t.Fatalf("expected one finding reproduced by make lint, got %+v", failing.Findings)
-	}
-	skipped := run(t, rule, map[string]string{"README.md": "no makefile\n"}, "")
-	if len(skipped.Findings) != 0 || len(skipped.Skipped) != 1 {
-		t.Fatalf("expected the rule to be skipped without a Makefile, got %+v", skipped)
-	}
-}
-
 func TestCommitChecks(t *testing.T) {
 	t.Parallel()
 
@@ -234,5 +216,35 @@ func TestFindingString(t *testing.T) {
 	c := Finding{Rule: "X", Title: "t", Message: "m", Reproduction: "r"}
 	if got := c.String(); !strings.HasPrefix(got, "commit: X") {
 		t.Fatalf("unexpected rendering for a commit finding %q", got)
+	}
+}
+
+func TestRepoChecks(t *testing.T) {
+	t.Parallel()
+
+	defaults := []repo.Command{{Name: "lint", Run: "make lint"}, {Name: "test", Run: "make test"}}
+	rule := mechanical("O", aspis.Check{Type: "repo-checks", Default: defaults}, aspis.Scope{})
+
+	passing := run(t, rule, map[string]string{"Makefile": "lint:\n\t@true\ntest:\n\t@true\n"}, "")
+	if len(passing.Findings) != 0 {
+		t.Fatalf("expected the Makefile default to pass, got %+v", passing.Findings)
+	}
+	failing := run(t, rule, map[string]string{"Makefile": "lint:\n\t@echo broken; false\ntest:\n\t@true\n"}, "")
+	if len(failing.Findings) != 1 || failing.Findings[0].Reproduction != "make lint" {
+		t.Fatalf("expected one finding reproduced by make lint, got %+v", failing.Findings)
+	}
+	configured := run(t, rule, map[string]string{
+		".aspis.yaml": "checks:\n  - name: first\n    run: true\n  - name: second\n    run: echo configured && false\n",
+	}, "")
+	if len(configured.Findings) != 1 || configured.Findings[0].Reproduction != "echo configured && false" || configured.Findings[0].Path != repo.ConfigFile {
+		t.Fatalf("expected the configured command to be the finding, got %+v", configured.Findings)
+	}
+	overMakefile := run(t, rule, map[string]string{".aspis.yaml": "checks:\n  - name: ok\n    run: true\n", "Makefile": "lint:\n\t@false\n"}, "")
+	if len(overMakefile.Findings) != 0 {
+		t.Fatalf("expected configured checks to replace the Makefile default, got %+v", overMakefile.Findings)
+	}
+	none := run(t, rule, map[string]string{"README.md": "no oracle\n"}, "")
+	if len(none.Findings) != 1 || !strings.Contains(none.Findings[0].Message, "declares no checks") {
+		t.Fatalf("expected a repository with no oracle to be refused, got %+v", none.Findings)
 	}
 }

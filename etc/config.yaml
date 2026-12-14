@@ -1,0 +1,23 @@
+# System configuration for aspis, installed to /etc/aspis/config.yaml, root-owned.
+#
+# Verification runs before `aspis commit` records anything, against the binary and the installed
+# rule set. Each leg looks for a sidecar beside the artifact, named after it:
+#
+#   <artifact>.sha256            the sha256sum of the artifact
+#   <artifact>.asc               an armored detached PGP signature over the artifact
+#   <artifact>.att.json          an in-toto Statement v1 with a SLSA provenance predicate,
+#                                its one subject bound to the artifact's sha256
+#   <artifact>.att.json.asc      the signature over the attestation
+#
+# Each leg is one of:
+#   off        never looks for the sidecar
+#   optional   verifies when present, refuses when present and broken, passes when absent (default)
+#   required   refuses when absent
+#
+# Signatures must be by an identity in the truststore: a file of armored public key blocks, as
+# produced by `gpg --export --armor`.
+verify:
+  truststore: /etc/aspis/truststore.asc
+  checksum: optional
+  signature: optional
+  attestation: optional

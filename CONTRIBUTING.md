@@ -29,6 +29,12 @@ A rule is an identifier, a tier, a scope, a rationale, and a kind. Open with the
 in two sentences what goes wrong without the rule, it is a preference, and preferences go in the taste tier of
 your own rule set, not this one.
 
+Two sets ship here, and they have different bars. `rules/base.yaml` is what aspis installs by default, so a
+rule belongs there only when a repository with no opinion of its own would still want it; it carries
+invariants and nothing else. `rules/nikogura.yaml` is the author's house set and the example of how to write
+one; proposals to it are welcome where they sharpen a rule, and the right home for a different house style is
+a set of your own.
+
 Then place it:
 
 - **Invariant** only if it holds in every language and ecosystem you can name. The bar is high on purpose.

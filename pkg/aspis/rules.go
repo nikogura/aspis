@@ -6,6 +6,8 @@
 package aspis
 
 import (
+	"github.com/nikogura/aspis/pkg/repo"
+
 	"errors"
 	"fmt"
 	"os"
@@ -46,16 +48,17 @@ type Scope struct {
 
 // Check is the mechanical half of a rule. The fields present depend on Type.
 type Check struct {
-	Type         string      `yaml:"type"`
-	Targets      []string    `yaml:"targets"`
-	Patterns     []string    `yaml:"patterns"`
-	PatternsFrom string      `yaml:"patterns_from"`
-	Pattern      string      `yaml:"pattern"`
-	Paths        []string    `yaml:"paths"`
-	To           string      `yaml:"to"`
-	AllowMarker  string      `yaml:"allow_marker"`
-	Requires     []string    `yaml:"requires_change_matching"`
-	Terms        []TermLimit `yaml:"terms"`
+	Type string `yaml:"type"`
+	// Default is the oracle a repo-checks rule runs when the repository configures none.
+	Default      []repo.Command `yaml:"default"`
+	Patterns     []string       `yaml:"patterns"`
+	PatternsFrom string         `yaml:"patterns_from"`
+	Pattern      string         `yaml:"pattern"`
+	Paths        []string       `yaml:"paths"`
+	To           string         `yaml:"to"`
+	AllowMarker  string         `yaml:"allow_marker"`
+	Requires     []string       `yaml:"requires_change_matching"`
+	Terms        []TermLimit    `yaml:"terms"`
 }
 
 // TermLimit caps how often a term may appear in one document.

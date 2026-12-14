@@ -12,7 +12,7 @@ import (
 func TestLoadRulesShippedSet(t *testing.T) {
 	t.Parallel()
 
-	set, err := LoadRules(filepath.Join("..", "..", "rules", "aspis.yaml"))
+	set, err := LoadRules(filepath.Join("..", "..", "rules", "nikogura.yaml"))
 	if err != nil {
 		t.Fatalf("expected the shipped rule set to load, got: %v", err)
 	}
@@ -130,5 +130,26 @@ rules:
 				t.Fatalf("expected ErrInvalidRuleSet, got: %v", err)
 			}
 		})
+	}
+}
+
+func TestBaseSetIsInvariantsOnly(t *testing.T) {
+	t.Parallel()
+
+	set, err := LoadRules(filepath.Join("..", "..", "rules", "base.yaml"))
+	if err != nil {
+		t.Fatalf("expected the base set to load, got: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, r := range set.Rules {
+		ids[r.ID] = true
+		if r.Tier != TierInvariant {
+			t.Errorf("rule %s is %s; the base set carries only invariants", r.ID, r.Tier)
+		}
+	}
+	for _, want := range []string{"INV-001", "INV-006", "INV-009"} {
+		if !ids[want] {
+			t.Errorf("expected the base set to carry %s", want)
+		}
 	}
 }
