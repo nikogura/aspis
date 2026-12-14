@@ -11,6 +11,7 @@ all: lint test build
 
 build:
 	mkdir -p $(BIN)
+	rm -f $(BIN)/aspis.sha256 $(BIN)/aspis.asc $(BIN)/aspis.att.json $(BIN)/aspis.att.json.asc
 	CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis .
 
 test: test-hook
@@ -91,6 +92,8 @@ install-hook:
 		echo "installed $(CLAUDE_ETC)/managed-settings.json"; \
 	fi
 
+# A rebuilt binary invalidates every sidecar beside it, so build removes them first; run make
+# checksums and sign again before install.
 # Dependencies are vendored. The build reads only vendor/, never the network or a module cache,
 # so it is identical on a laptop, in CI, and in an air gap. Re-run after changing go.mod.
 vendor:

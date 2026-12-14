@@ -147,8 +147,9 @@ verify:
 
 `off` never looks. `optional`, the default, verifies a sidecar when present, refuses when it is present and
 broken, and passes when it is absent. `required` refuses when it is absent. A typo in the policy is refused,
-never relaxed. `make checksums` writes the checksum sidecars; signing is the operator's act with their own
-key, and `make install` carries any sidecars it finds along. `aspis verify` runs the same checks and reports
+never relaxed. `make checksums RULES=rules/nikogura.yaml` writes the checksum sidecars for the binary and that rule set, so
+pass the same `RULES` to both it and `make install`; signing is the operator's act with their own key, and
+`make install` carries any sidecars it finds along. Sidecars are install-time artifacts and are not committed. `aspis verify` runs the same checks and reports
 them, so an installation can be proven before it is relied on.
 
 ## Guarding the Guard
