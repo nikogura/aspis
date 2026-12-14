@@ -172,6 +172,24 @@ rules:
       type: path-forbid
       paths: [".aspis.yaml", ".aspis/**", "rules/*.yaml"]
 
+  - id: INV-010
+    title: State Is Read, Not Remembered
+    tier: invariant
+    kind: reader
+    scope:
+      commit: true
+    rationale: >
+      A claim about the state of the world carries the read that produced it. A commit message,
+      a handover, or a review that says something is committed, installed, passing, or deployed
+      without a fresh read behind it is a guess wearing the voice of a fact, and it is the same
+      defect as a stale checksum beside a rebuilt binary: a claim carried past the point it was
+      true. The gate refuses that mechanically; the author and the reader refuse it in prose.
+    source: aspis design
+    guidance: >
+      Flag any statement in the message, in comments, or in the handover that asserts a state
+      the diff itself does not establish, and ask for the command and output that established
+      it. Flag an instruction to the human whose precondition was not checked in the same turn.
+
   # ---------------------------------------------------------------- conventions
 
   - id: CONV-GO-001
