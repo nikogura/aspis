@@ -15,12 +15,11 @@ different context each time.
 The aspis was the hoplite's shield: a metre of bronze-faced wood on the left arm. It was the one piece of kit a
 hoplite could not drop with honour, because in the phalanx it covered the man beside you more than it
 covered you. The line held because every shield held. That is the job this tool does. A check that passes
-protects everyone downstream of the change, not the person who wrote it.
+protects everyone downstream of the change, not just the person who wrote it.
 
 The motto on the rim is *Molon Labe*: "come and take them." Leonidas answered Xerxes with it at
 Thermopylae when told to lay down his arms. It is a personal principle here, and not only about arms. A
-standard you will surrender under deadline pressure was never a standard. The gate does not negotiate at
-2 a.m.
+standard you will surrender under pressure was never a standard. The gate does not negotiate during the incident.
 
 The other line that goes with the shield is the Spartan mother's charge as her son left for war: *Ē tàn ē
 epì tâs*, "with it, or on it." Come back carrying your shield, or come back carried on it. A hoplite who ran

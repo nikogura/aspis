@@ -1,0 +1,84 @@
+// Copyright 2026 Nik Ogura. Licensed under the Apache License, Version 2.0.
+// See the LICENSE file for the full text.
+
+package repo
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// StageFiles creates a git repository in a temporary directory, writes and stages the given
+// files, and returns its root. It exists for tests in this module and in consumers.
+func StageFiles(t *testing.T, files map[string]string) (root string) {
+	t.Helper()
+	root = t.TempDir()
+	ctx := context.Background()
+	_, err := git(ctx, root, "init", "-q")
+	if err != nil {
+		t.Fatalf("failed to init test repository: %v", err)
+	}
+	_, err = git(ctx, root, "config", "user.email", "aspis@example.com")
+	if err != nil {
+		t.Fatalf("failed to configure test repository: %v", err)
+	}
+	_, err = git(ctx, root, "config", "user.name", "Aspis Test")
+	if err != nil {
+		t.Fatalf("failed to configure test repository: %v", err)
+	}
+	for name, content := range files {
+		full := filepath.Join(root, name)
+		err = os.MkdirAll(filepath.Dir(full), 0o750)
+		if err != nil {
+			t.Fatalf("failed to create directory for %s: %v", name, err)
+		}
+		err = os.WriteFile(full, []byte(content), 0o600)
+		if err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+	_, err = git(ctx, root, "add", "-A")
+	if err != nil {
+		t.Fatalf("failed to stage files: %v", err)
+	}
+	return root
+}
+
+// WriteUnstaged writes a file into the work tree without staging it, for tests of scope that
+// depend on files present but not part of the change.
+func WriteUnstaged(t *testing.T, root string, name string, content string) {
+	t.Helper()
+	full := filepath.Join(root, name)
+	err := os.MkdirAll(filepath.Dir(full), 0o750)
+	if err != nil {
+		t.Fatalf("failed to create directory for %s: %v", name, err)
+	}
+	err = os.WriteFile(full, []byte(content), 0o600)
+	if err != nil {
+		t.Fatalf("failed to write %s: %v", name, err)
+	}
+}
+
+// MessageFile writes a commit message to a temporary file and returns its path.
+func MessageFile(t *testing.T, message string) (path string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "message.txt")
+	err := os.WriteFile(path, []byte(message), 0o600)
+	if err != nil {
+		t.Fatalf("failed to write message file: %v", err)
+	}
+	return path
+}
+
+// MustLoad loads the staged change at root or fails the test.
+func MustLoad(t *testing.T, root string, messagePath string) (c Change) {
+	t.Helper()
+	var err error
+	c, err = Load(context.Background(), root, messagePath)
+	if err != nil {
+		t.Fatalf("failed to load change: %v", err)
+	}
+	return c
+}

@@ -1,0 +1,4 @@
+# aspis configuration for this repository.
+# Optional gates turned on here: dco requires a Signed-off-by trailer on every commit.
+enabled:
+  - dco
