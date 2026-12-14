@@ -1,0 +1,341 @@
+# Aspis rule set.
+#
+# A rule is an identifier, a tier, a scope, a rationale, and a kind. Mechanical rules carry a
+# `check` the binary runs. Reader rules carry `guidance` a second reader applies, and the reader
+# may only report a finding as location, rule, and reproduction.
+#
+# Tiers:
+#   invariant   holds in any language or ecosystem; the rules an adopting organisation keeps
+#   convention  scoped to an ecosystem; mostly delegated to that ecosystem's own linters
+#   taste       the owning organisation's preferences; labelled so another organisation can replace them
+#
+# This file is the author's rule set and an example of the format. The forbidden-terms list it
+# references is a mounted context document and is not part of this repository.
+
+version: 1
+
+rules:
+
+  # ---------------------------------------------------------------- invariants
+
+  - id: INV-001
+    title: The Repository's Own Checks Pass
+    tier: invariant
+    kind: mechanical
+    scope:
+      requires: [Makefile]
+    rationale: >
+      Every repository declares its own oracle. Aspis never knows the language; it knows that
+      `make lint` and `make test` exit zero. A check that is not run is a comment that claims to
+      be enforced.
+    source: blog/generation-ships, blog/engineering-standards
+    check:
+      type: make-targets
+      targets: [lint, test]
+
+  - id: INV-002
+    title: No Floating Versions
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**/Makefile", "**/*.mk", "**/Dockerfile*", "**/.github/workflows/*", "**/*.md", "**/go.mod"]
+    rationale: >
+      A floating version is an unpinned input. It defeats reproducibility and is the supply-chain
+      hole the standards forbid. Tool installs, action references, image tags, and module versions
+      carry an explicit version.
+    source: memory/never-at-latest, blog/before-there-was-slsa
+    check:
+      type: regex-forbid
+      patterns:
+        - '@latest\b'
+        - '^\s*version:\s*latest\s*$'
+        - 'uses:\s*\S+@main\b'
+        - ':latest\b'
+      allow_marker: "aspis:allow INV-002"
+
+  - id: INV-003
+    title: Commit Subject Is a Conventional Commit
+    tier: invariant
+    kind: mechanical
+    scope:
+      commit: true
+    rationale: >
+      `type(scope): subject` makes history greppable and release notes derivable. The scope is
+      optional; the type is not.
+    source: memory/conventional-commits
+    check:
+      type: commit-subject
+      pattern: '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9/._-]+\))?!?: [^A-Z].{2,}$'
+
+  - id: INV-004
+    title: No Tool Attribution Trailers
+    tier: invariant
+    kind: mechanical
+    scope:
+      commit: true
+    rationale: >
+      A commit goes out under a human's name and the human owns it. Trailers naming an assistant
+      as co-author misstate authorship and leak tooling into the record.
+    source: memory/conventional-commits
+    check:
+      type: commit-trailer-forbidden
+      patterns:
+        - '^Co-Authored-By:.*(Claude|Copilot|ChatGPT|Gemini|Codex)'
+        - 'Generated with \[?Claude'
+
+  - id: INV-005
+    title: Developer Certificate of Origin Sign-Off
+    tier: invariant
+    kind: mechanical
+    scope:
+      commit: true
+      enabled_by: dco
+    rationale: >
+      Repositories that feed an upstream running the DCO bot need a sign-off on every non-merge
+      commit. A missed sign-off costs a history rewrite of a branch others have built on.
+    source: memory/dco-signoff-dex
+    check:
+      type: commit-trailer-required
+      pattern: '^Signed-off-by: .+ <.+@.+>$'
+
+  - id: INV-006
+    title: No Secrets in the Tree
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**"]
+      exclude: ["**/testdata/**"]
+    rationale: >
+      Secret values never leave the secret store. Definitions are declarative and versioned;
+      values are not.
+    source: blog/managed-secrets, /etc/claude-code/CLAUDE.md
+    check:
+      type: regex-forbid
+      patterns:
+        - '-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----'
+        - 'AKIA[0-9A-Z]{16}'
+        - 'xox[baprs]-[0-9A-Za-z-]{10,}'
+        - 'sk-ant-[0-9A-Za-z_-]{20,}'
+        - 'ghp_[0-9A-Za-z]{36}'
+
+  - id: INV-007
+    title: Code Changes Carry Tests
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**/*.go", "**/*.ts", "**/*.py", "**/*.rs"]
+      exclude: ["**/*_test.go", "**/*.test.ts", "**/test_*.py", "**/zz_generated*"]
+    rationale: >
+      Work without tests is incomplete. A bug fix carries the regression test that would have
+      caught it; a feature carries the tests that define it.
+    source: memory/tdd, /etc/claude-code/CLAUDE.md
+    check:
+      type: paired-change
+      requires_change_matching: ["**/*_test.go", "**/*.test.ts", "**/test_*.py", "**/tests/**"]
+
+  - id: INV-008
+    title: Forbidden Terms in Public Repositories
+    tier: invariant
+    kind: mechanical
+    scope:
+      paths: ["**"]
+      commit: true
+      enabled_by: public
+    rationale: >
+      Names that belong to a private context never appear in public artifacts: code, comments,
+      documentation, or commit messages. The list is mounted from the context, not shipped here.
+    source: memory/katn-client-anonymity
+    check:
+      type: regex-forbid
+      patterns_from: "${ASPIS_CONTEXT}/forbidden-terms.txt"
+
+  # ---------------------------------------------------------------- conventions
+
+  - id: CONV-GO-001
+    title: Named Returns
+    tier: convention
+    kind: mechanical
+    scope:
+      ecosystems: [go]
+    rationale: >
+      Named returns document the function's contract and make every return statement explicit.
+      Enforced by the namedreturns linter through the repository's `make lint`; listed here so a
+      finding from the oracle maps to a rule.
+    source: blog/engineering-standards
+    check:
+      type: delegated
+      to: namedreturns
+
+  - id: CONV-GO-002
+    title: Apache License Header on Every Go File
+    tier: convention
+    kind: mechanical
+    scope:
+      ecosystems: [go]
+      paths: ["**/*.go"]
+      exclude: ["**/zz_generated*", "**/*.pb.go"]
+    rationale: >
+      Written to open-source quality means licensed to open-source quality, file by file.
+    source: /etc/claude-code/CLAUDE.md
+    check:
+      type: file-header
+      pattern: '^// Copyright .* Licensed under the Apache License, Version 2\.0'
+
+  - id: CONV-GO-003
+    title: Prefer pkg Over internal
+    tier: convention
+    kind: mechanical
+    scope:
+      ecosystems: [go]
+    rationale: >
+      `internal/` manufactures a limitation. The default is `pkg/`: written well enough to share.
+      A genuine security boundary or an unstable API is a recorded exception, not a reflex.
+    source: blog/dont-paint-yourself-into-a-corner, blog/coding-standards
+    check:
+      type: path-forbid
+      paths: ["internal/**"]
+
+  - id: CONV-GO-004
+    title: No Panic for Control Flow
+    tier: convention
+    kind: mechanical
+    scope:
+      ecosystems: [go]
+      paths: ["**/*.go"]
+      exclude: ["**/*_test.go"]
+    rationale: >
+      A panic is a programmer error, not a control-flow tool. Handle the condition and return an
+      error with context.
+    source: blog/golang-design-tips
+    check:
+      type: regex-forbid
+      patterns:
+        - '^\s*panic\('
+
+  - id: CONV-K8S-001
+    title: Kubebuilder Layout Is Permitted Where Kubebuilder Is Used
+    tier: convention
+    kind: mechanical
+    scope:
+      ecosystems: [kubebuilder]
+    rationale: >
+      Operators scaffolded by kubebuilder carry its conventions, including a `hack/` directory.
+      That is the upstream's convention and is accepted inside it. This rule exists so that
+      TASTE-001 is scoped out of kubebuilder projects instead of nagging them.
+    source: memory/never-hack
+    check:
+      type: scope-only
+
+  - id: CONV-MD-001
+    title: Headings in Title Case
+    tier: convention
+    kind: mechanical
+    scope:
+      paths: ["**/*.md"]
+      exclude: ["**/CHANGELOG.md", "**/vendor/**"]
+    rationale: >
+      Section headings are titles. Principal words are capitalised; short articles, conjunctions,
+      and prepositions are not unless first or last.
+    source: memory/title-case-headers
+    check:
+      type: markdown-headings-title-case
+
+  # ---------------------------------------------------------------- taste
+
+  - id: TASTE-001
+    title: No hack Directory; Scripts Live in scripts
+    tier: taste
+    kind: mechanical
+    scope:
+      exclude_ecosystems: [kubebuilder]
+    rationale: >
+      A directory named `hack/` licenses future sloppiness even when its contents are sound.
+      Build and verification scripts live in `scripts/`.
+    source: memory/never-hack
+    check:
+      type: path-forbid
+      paths: ["hack/**"]
+
+  - id: TASTE-002
+    title: No Crutch Phrases
+    tier: taste
+    kind: mechanical
+    scope:
+      paths: ["**/*.md"]
+    rationale: >
+      A repeated signature phrase reads as a verbal tic and flags the prose as generated. One use
+      of a distinctive metaphor per document, and "load-bearing" not at all.
+    source: memory/no-crutch-phrases
+    check:
+      type: term-frequency
+      terms:
+        - { term: "load-bearing", max: 0 }
+        - { term: "seam", max: 1 }
+        - { term: "the whole point", max: 1 }
+
+  - id: TASTE-003
+    title: Logical Punctuation and the Oxford Comma
+    tier: taste
+    kind: reader
+    scope:
+      paths: ["**/*.md"]
+    rationale: >
+      Punctuation sits inside quotation marks only when it belongs to the quoted material. Lists
+      of three or more take the serial comma.
+    source: memory/logical-punctuation
+    guidance: >
+      Report a finding only with the sentence quoted and the corrected sentence beside it.
+
+  - id: TASTE-004
+    title: Name the Noun
+    tier: taste
+    kind: reader
+    scope:
+      paths: ["**/*.md"]
+    rationale: >
+      A bare "it" with more than one candidate antecedent makes the reader re-derive the
+      referent. Immediate, idiomatic "it" is fine; two different referents in one sentence is not.
+    source: memory/avoid-ambiguous-it
+    guidance: >
+      Report only sentences where two readings are genuinely available, and quote both readings.
+
+  - id: TASTE-005
+    title: Comments State the Design, Not the Journey
+    tier: taste
+    kind: reader
+    scope:
+      paths: ["**/*.go", "**/*.ts", "**/*.py", "**/*.rs", "**/*.yaml", "**/*.yml"]
+    rationale: >
+      A first-time reader inherits the design, not the path to it. Threat and design rationale
+      stays. Contrasts against an approach already abandoned go.
+    source: memory/no-screwup-log-in-comments
+    guidance: >
+      Flag comments that describe what the code is not, what it used to be, or why an earlier
+      version was wrong. Quote the comment and propose the declarative replacement.
+
+  - id: TASTE-006
+    title: Simplicity Over Cleverness
+    tier: taste
+    kind: reader
+    scope:
+      paths: ["**/*.go", "**/*.ts", "**/*.py", "**/*.rs"]
+    rationale: >
+      Every moving part is a bet. A change that adds an abstraction, a dependency, or a component
+      the task did not require is a bet nobody asked for.
+    source: blog/can-vs-does, blog/golang-design-tips
+    guidance: >
+      Report only when a plainer construction exists; show the plainer construction.
+
+  - id: TASTE-007
+    title: The Change Matches the Request
+    tier: taste
+    kind: reader
+    scope:
+      commit: true
+    rationale: >
+      The requested scope is the deliverable. A change that quietly narrows, widens, or transforms
+      the ask is wrong even when every line of it is good.
+    source: /etc/claude-code/CLAUDE.md
+    guidance: >
+      Compare the diff to the stated task. Report files or hunks outside the task, and name what
+      in the task they do not serve.

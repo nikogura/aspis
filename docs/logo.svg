@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Aspis: a round hoplite shield, navy with a gold rim, bearing a gold lambda">
+  <title>Aspis</title>
+  <defs>
+    <radialGradient id="field" cx="42%" cy="38%" r="70%">
+      <stop offset="0" stop-color="#1F3561"/>
+      <stop offset="1" stop-color="#0F2240"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#D4B254"/>
+      <stop offset="0.5" stop-color="#B8962E"/>
+      <stop offset="1" stop-color="#8C6F1E"/>
+    </linearGradient>
+    <linearGradient id="lambda" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E2C464"/>
+      <stop offset="1" stop-color="#B8962E"/>
+    </linearGradient>
+    <!-- one key of the meander, repeated around the ring -->
+    <path id="key" d="M-9,-150 h18 v7 h-11 v7 h11 v7 h-18 z" fill="#B8962E"/>
+  </defs>
+
+  <!-- outer rim -->
+  <circle cx="256" cy="256" r="248" fill="url(#rim)"/>
+  <circle cx="256" cy="256" r="236" fill="#0F2240"/>
+
+  <!-- text ring on the navy band: one glyph per rotation so it renders in every SVG engine -->
+    <text transform="rotate(-67.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Μ</text>
+    <text transform="rotate(-52.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Ο</text>
+    <text transform="rotate(-37.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Λ</text>
+    <text transform="rotate(-22.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Ω</text>
+    <text transform="rotate(-7.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Ν</text>
+    <text transform="rotate(7.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254"> </text>
+    <text transform="rotate(22.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Λ</text>
+    <text transform="rotate(37.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Α</text>
+    <text transform="rotate(52.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Β</text>
+    <text transform="rotate(67.5 256 256)" x="256" y="46" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">Ε</text>
+    <text transform="rotate(28.0 256 256)" x="256" y="485" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">A</text>
+    <text transform="rotate(14.0 256 256)" x="256" y="485" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">S</text>
+    <text transform="rotate(0.0 256 256)" x="256" y="485" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">P</text>
+    <text transform="rotate(-14.0 256 256)" x="256" y="485" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">I</text>
+    <text transform="rotate(-28.0 256 256)" x="256" y="485" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="bold" fill="#D4B254">S</text>
+
+  <!-- field -->
+  <circle cx="256" cy="256" r="200" fill="none" stroke="#B8962E" stroke-width="3"/>
+  <circle cx="256" cy="256" r="196" fill="url(#field)"/>
+
+  <!-- meander ring, sixteen keys -->
+  <g transform="translate(256,256)">
+    <use href="#key" transform="rotate(0)"/>
+    <use href="#key" transform="rotate(22.5)"/>
+    <use href="#key" transform="rotate(45)"/>
+    <use href="#key" transform="rotate(67.5)"/>
+    <use href="#key" transform="rotate(90)"/>
+    <use href="#key" transform="rotate(112.5)"/>
+    <use href="#key" transform="rotate(135)"/>
+    <use href="#key" transform="rotate(157.5)"/>
+    <use href="#key" transform="rotate(180)"/>
+    <use href="#key" transform="rotate(202.5)"/>
+    <use href="#key" transform="rotate(225)"/>
+    <use href="#key" transform="rotate(247.5)"/>
+    <use href="#key" transform="rotate(270)"/>
+    <use href="#key" transform="rotate(292.5)"/>
+    <use href="#key" transform="rotate(315)"/>
+    <use href="#key" transform="rotate(337.5)"/>
+  </g>
+  <circle cx="256" cy="256" r="132" fill="none" stroke="#B8962E" stroke-width="2"/>
+
+  <!-- the lambda: Lacedaemon's shield device, no crossbar, and an arrow pointing up -->
+  <path d="M256,140 L338,352 h-36 L256,224 L210,352 h-36 z" fill="url(#lambda)" stroke="#0F2240" stroke-width="3" stroke-linejoin="round"/>
+</svg>

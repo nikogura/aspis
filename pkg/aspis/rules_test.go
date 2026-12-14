@@ -1,0 +1,134 @@
+// Copyright 2026 Nik Ogura. Licensed under the Apache License, Version 2.0.
+// See the LICENSE file for the full text.
+
+package aspis
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadRulesShippedSet(t *testing.T) {
+	t.Parallel()
+
+	set, err := LoadRules(filepath.Join("..", "..", "rules", "aspis.yaml"))
+	if err != nil {
+		t.Fatalf("expected the shipped rule set to load, got: %v", err)
+	}
+	if set.Version != 1 {
+		t.Fatalf("expected version 1, got %d", set.Version)
+	}
+	if len(set.Rules) < 10 {
+		t.Fatalf("expected at least 10 rules in the shipped set, got %d", len(set.Rules))
+	}
+
+	tiers := map[Tier]int{TierInvariant: 0, TierConvention: 0, TierTaste: 0}
+	for _, r := range set.Rules {
+		tiers[r.Tier]++
+	}
+	for _, tier := range []Tier{TierInvariant, TierConvention, TierTaste} {
+		if tiers[tier] == 0 {
+			t.Errorf("expected the shipped set to carry at least one %s rule", tier)
+		}
+	}
+}
+
+func TestLoadRulesMissingFile(t *testing.T) {
+	t.Parallel()
+
+	_, err := LoadRules(filepath.Join(t.TempDir(), "absent.yaml"))
+	if err == nil {
+		t.Fatal("expected an error for a missing rule set")
+	}
+}
+
+func TestParseRulesValidation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr bool
+	}{
+		{
+			name: "valid mechanical and reader rules",
+			yaml: `version: 1
+rules:
+  - id: A-1
+    title: Alpha
+    tier: invariant
+    kind: mechanical
+    rationale: because
+    check: { type: regex-forbid, patterns: ['x'] }
+  - id: B-1
+    title: Beta
+    tier: taste
+    kind: reader
+    rationale: because
+    guidance: look closely
+`,
+		},
+		{
+			name:    "unsupported version",
+			yaml:    "version: 2\nrules:\n  - id: A-1\n    title: t\n    tier: taste\n    kind: reader\n    rationale: r\n    guidance: g\n",
+			wantErr: true,
+		},
+		{
+			name:    "no rules",
+			yaml:    "version: 1\nrules: []\n",
+			wantErr: true,
+		},
+		{
+			name:    "duplicate id",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: taste, kind: reader, rationale: r, guidance: g}\n  - {id: A, title: t, tier: taste, kind: reader, rationale: r, guidance: g}\n",
+			wantErr: true,
+		},
+		{
+			name:    "unknown tier",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: whim, kind: reader, rationale: r, guidance: g}\n",
+			wantErr: true,
+		},
+		{
+			name:    "unknown kind",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: taste, kind: vibes, rationale: r, guidance: g}\n",
+			wantErr: true,
+		},
+		{
+			name:    "mechanical rule without check",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: taste, kind: mechanical, rationale: r}\n",
+			wantErr: true,
+		},
+		{
+			name:    "reader rule without guidance",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: taste, kind: reader, rationale: r}\n",
+			wantErr: true,
+		},
+		{
+			name:    "rule without rationale",
+			yaml:    "version: 1\nrules:\n  - {id: A, title: t, tier: taste, kind: reader, guidance: g}\n",
+			wantErr: true,
+		},
+		{
+			name:    "malformed yaml",
+			yaml:    "version: [1\n",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseRules([]byte(tc.yaml))
+			if tc.wantErr && err == nil {
+				t.Fatal("expected an error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if tc.wantErr && err != nil && tc.name != "malformed yaml" && !errors.Is(err, ErrInvalidRuleSet) {
+				t.Fatalf("expected ErrInvalidRuleSet, got: %v", err)
+			}
+		})
+	}
+}
