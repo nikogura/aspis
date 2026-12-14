@@ -1,0 +1,322 @@
+// Copyright 2026 Nik Ogura. Licensed under the Apache License, Version 2.0.
+// See the LICENSE file for the full text.
+
+package checks
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/nikogura/aspis/pkg/aspis"
+	"github.com/nikogura/aspis/pkg/repo"
+)
+
+// regexForbid reports every line of a selected file that matches a forbidden pattern. A line
+// carrying the rule's allow marker is deliberate and is not reported.
+type regexForbid struct{}
+
+func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	var patterns []*regexp.Regexp
+	patterns, err = compilePatterns(rule)
+	if err != nil {
+		return findings, err
+	}
+	for _, path := range rule.Files(*chg) {
+		var data []byte
+		data, err = chg.Read(ctx, path)
+		if err != nil {
+			return findings, err
+		}
+		if isBinary(data) {
+			continue
+		}
+		var found []Finding
+		found, err = scanLines(path, data, rule.Check.AllowMarker, patterns)
+		if err != nil {
+			return findings, err
+		}
+		findings = append(findings, found...)
+	}
+	return findings, err
+}
+
+func scanLines(path string, data []byte, allowMarker string, patterns []*regexp.Regexp) (findings []Finding, err error) {
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	line := 0
+	for scanner.Scan() {
+		line++
+		text := scanner.Text()
+		if allowMarker != "" && strings.Contains(text, allowMarker) {
+			continue
+		}
+		for _, re := range patterns {
+			if re.MatchString(text) {
+				findings = append(findings, Finding{
+					Path:         path,
+					Line:         line,
+					Message:      fmt.Sprintf("matches forbidden pattern %q", re.String()),
+					Reproduction: fmt.Sprintf("grep -nE %q %s", re.String(), path),
+				})
+				break
+			}
+		}
+	}
+	err = scanner.Err()
+	if err != nil {
+		err = fmt.Errorf("failed to scan %s: %w", path, err)
+		return findings, err
+	}
+	return findings, err
+}
+
+func compilePatterns(rule aspis.Rule) (patterns []*regexp.Regexp, err error) {
+	raw := append([]string{}, rule.Check.Patterns...)
+	if rule.Check.PatternsFrom != "" {
+		var extra []string
+		extra, err = patternsFromFile(os.ExpandEnv(rule.Check.PatternsFrom))
+		if err != nil {
+			return patterns, err
+		}
+		raw = append(raw, extra...)
+	}
+	for _, p := range raw {
+		var re *regexp.Regexp
+		re, err = regexp.Compile(p)
+		if err != nil {
+			err = fmt.Errorf("rule %s has an invalid pattern %q: %w", rule.ID, p, err)
+			return patterns, err
+		}
+		patterns = append(patterns, re)
+	}
+	return patterns, err
+}
+
+// patternsFromFile reads one pattern per line, ignoring blank lines and comments.
+func patternsFromFile(path string) (patterns []string, err error) {
+	var data []byte
+	data, err = os.ReadFile(path) //nolint:gosec // the patterns path is operator-supplied by design
+	if err != nil {
+		err = fmt.Errorf("failed to read patterns from %s: %w", path, err)
+		return patterns, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		patterns = append(patterns, line)
+	}
+	return patterns, err
+}
+
+func isBinary(data []byte) (binary bool) {
+	binary = bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
+	return binary
+}
+
+// pathForbid reports any changed file under a forbidden path.
+type pathForbid struct{}
+
+func (pathForbid) Run(_ context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	for _, path := range rule.Files(*chg) {
+		for _, glob := range rule.Check.Paths {
+			if repo.PathMatches(glob, path) {
+				findings = append(findings, Finding{
+					Path:         path,
+					Message:      fmt.Sprintf("path is under forbidden location %q", glob),
+					Reproduction: fmt.Sprintf("git diff --cached --name-only -- %q", path),
+				})
+				break
+			}
+		}
+	}
+	return findings, err
+}
+
+// fileHeader reports selected files whose first lines do not match the required header.
+type fileHeader struct{}
+
+func (fileHeader) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	var re *regexp.Regexp
+	re, err = regexp.Compile(rule.Check.Pattern)
+	if err != nil {
+		err = fmt.Errorf("rule %s has an invalid header pattern: %w", rule.ID, err)
+		return findings, err
+	}
+	for _, path := range rule.Files(*chg) {
+		var data []byte
+		data, err = chg.Read(ctx, path)
+		if err != nil {
+			return findings, err
+		}
+		head := data[:min(len(data), 512)]
+		if !re.Match(head) {
+			findings = append(findings, Finding{
+				Path:         path,
+				Line:         1,
+				Message:      "file does not start with the required header",
+				Reproduction: fmt.Sprintf("head -c 512 %s | grep -E %q", path, rule.Check.Pattern),
+			})
+		}
+	}
+	return findings, err
+}
+
+// pairedChange reports a change to the selected files that touches none of the paired files,
+// such as code without tests.
+type pairedChange struct{}
+
+func (pairedChange) Run(_ context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	selected := rule.Files(*chg)
+	if len(selected) == 0 {
+		return findings, err
+	}
+	for _, f := range chg.Files {
+		for _, glob := range rule.Check.Requires {
+			if repo.PathMatches(glob, f) {
+				return findings, err
+			}
+		}
+	}
+	for _, path := range selected {
+		findings = append(findings, Finding{
+			Path:         path,
+			Message:      "changed without a matching change to " + strings.Join(rule.Check.Requires, ", "),
+			Reproduction: "git diff --cached --name-only",
+		})
+	}
+	return findings, err
+}
+
+// termFrequency reports a selected file that uses a term more often than the rule allows.
+type termFrequency struct{}
+
+func (termFrequency) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	for _, path := range rule.Files(*chg) {
+		var data []byte
+		data, err = chg.Read(ctx, path)
+		if err != nil {
+			return findings, err
+		}
+		lower := strings.ToLower(string(data))
+		for _, limit := range rule.Check.Terms {
+			count := strings.Count(lower, strings.ToLower(limit.Term))
+			if count > limit.Max {
+				findings = append(findings, Finding{
+					Path:         path,
+					Message:      fmt.Sprintf("uses %q %d times; the limit is %d", limit.Term, count, limit.Max),
+					Reproduction: fmt.Sprintf("grep -oi %q %s | wc -l", limit.Term, path),
+				})
+			}
+		}
+	}
+	return findings, err
+}
+
+// markdownHeadings reports ATX headings whose principal words are not capitalised.
+type markdownHeadings struct{}
+
+// minorWords are not capitalised unless first or last.
+//
+//nolint:gochecknoglobals // a fixed table, not mutable state
+var minorWords = map[string]bool{
+	"a": true, "an": true, "the": true, "and": true, "or": true, "but": true, "nor": true,
+	"of": true, "to": true, "in": true, "on": true, "at": true, "by": true, "for": true,
+	"as": true, "vs": true, "via": true, "with": true, "from": true, "into": true, "over": true,
+}
+
+func (markdownHeadings) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	for _, path := range rule.Files(*chg) {
+		var data []byte
+		data, err = chg.Read(ctx, path)
+		if err != nil {
+			return findings, err
+		}
+		findings = append(findings, headingFindings(path, string(data))...)
+	}
+	return findings, err
+}
+
+func headingFindings(path string, content string) (findings []Finding) {
+	inFence := false
+	for i, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+		}
+		if inFence || !strings.HasPrefix(line, "#") {
+			continue
+		}
+		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
+		offender := firstLowercasePrincipalWord(heading)
+		if offender != "" {
+			findings = append(findings, Finding{
+				Path:         path,
+				Line:         i + 1,
+				Message:      fmt.Sprintf("heading %q is not in Title Case (%q)", heading, offender),
+				Reproduction: fmt.Sprintf("sed -n %dp %s", i+1, path),
+			})
+		}
+	}
+	return findings
+}
+
+// firstLowercasePrincipalWord returns the first word that should be capitalised and is not.
+// Words carrying code spans, paths, versions, or digits are left to the author.
+func firstLowercasePrincipalWord(heading string) (offender string) {
+	words := strings.Fields(heading)
+	for i, w := range words {
+		if strings.ContainsAny(w, "`._/0123456789") {
+			continue
+		}
+		core := strings.Trim(w, "\"'*_():,;!?-")
+		if core == "" {
+			continue
+		}
+		first := []rune(core)[0]
+		if !unicode.IsLetter(first) || unicode.IsUpper(first) {
+			continue
+		}
+		if minorWords[strings.ToLower(core)] && i != 0 && i != len(words)-1 {
+			continue
+		}
+		offender = w
+		return offender
+	}
+	return offender
+}
+
+// makeTargets runs the repository's own oracle: each named make target, in order, must exit
+// zero. The first failing target is the finding; its output is the reproduction.
+type makeTargets struct{}
+
+func (makeTargets) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	for _, target := range rule.Check.Targets {
+		out, runErr := runMake(ctx, chg.Root, target)
+		if runErr == nil {
+			continue
+		}
+		findings = append(findings, Finding{
+			Path:         "Makefile",
+			Message:      fmt.Sprintf("make %s failed: %s", target, lastLines(out, 5)),
+			Reproduction: "make " + target,
+		})
+		break
+	}
+	return findings, err
+}
+
+func lastLines(out string, n int) (tail string) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	tail = strings.Join(lines, " | ")
+	return tail
+}

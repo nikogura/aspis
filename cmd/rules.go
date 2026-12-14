@@ -60,13 +60,19 @@ func writeRuleTable(cmd *cobra.Command, set aspis.RuleSet) (err error) {
 	return err
 }
 
+// defaultRulesPath is the rule set used when no --rules flag is given: ASPIS_RULES, or the
+// set shipped with the repository.
+func defaultRulesPath() (path string) {
+	path = os.Getenv("ASPIS_RULES")
+	if path == "" {
+		path = "rules/aspis.yaml"
+	}
+	return path
+}
+
 //nolint:gochecknoinits // Cobra boilerplate
 func init() {
-	defaultRules := os.Getenv("ASPIS_RULES")
-	if defaultRules == "" {
-		defaultRules = "rules/aspis.yaml"
-	}
-	rulesCmd.PersistentFlags().StringVar(&rulesFile, "rules", defaultRules, "path to the rule set (ASPIS_RULES)")
+	rulesCmd.PersistentFlags().StringVar(&rulesFile, "rules", defaultRulesPath(), "path to the rule set (ASPIS_RULES)")
 	rulesCmd.AddCommand(rulesListCmd)
 	rootCmd.AddCommand(rulesCmd)
 }
