@@ -41,51 +41,71 @@ location, a rule, and a reproduction. Exits non-zero when any finding stands.`,
 // ErrFindings is returned when the change does not pass.
 var ErrFindings = errors.New("the change does not pass")
 
-func runCheck(cmd *cobra.Command) (err error) {
+// verdict is the outcome of judging a change: the change itself and the report on it.
+type verdict struct {
+	change repo.Change
+	report checks.Report
+}
+
+// judge loads the rule set and the staged change, with the message in messagePath when given,
+// and runs every mechanical rule in force.
+func judge(cmd *cobra.Command, messagePath string) (v verdict, err error) {
 	var set aspis.RuleSet
 	set, err = aspis.LoadRules(rulesFile)
 	if err != nil {
 		err = fmt.Errorf("failed to load rules from %s: %w", rulesFile, err)
-		return err
+		return v, err
 	}
-	var chg repo.Change
-	chg, err = repo.Load(cmd.Context(), ".", checkMessageFile)
+	v.change, err = repo.Load(cmd.Context(), ".", messagePath)
 	if err != nil {
 		err = fmt.Errorf("failed to read the staged change: %w", err)
-		return err
+		return v, err
 	}
-	var rep checks.Report
-	rep, err = checks.DefaultRegistry().Run(cmd.Context(), set, &chg, time.Now())
+	v.report, err = checks.DefaultRegistry().Run(cmd.Context(), set, &v.change, time.Now())
+	if err != nil {
+		return v, err
+	}
+	return v, err
+}
+
+func runCheck(cmd *cobra.Command) (err error) {
+	var v verdict
+	v, err = judge(cmd, checkMessageFile)
 	if err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
-	if checkFormat == "json" {
-		err = writeJSON(out, rep, len(chg.Files))
-		if err != nil {
-			return err
-		}
-		if len(rep.Findings) > 0 {
-			err = fmt.Errorf("%w: %d finding(s)", ErrFindings, len(rep.Findings))
-		}
+	err = report(cmd.OutOrStdout(), v, checkFormat)
+	if err != nil {
 		return err
 	}
-	for _, f := range rep.Findings {
+	if len(v.report.Findings) > 0 {
+		err = fmt.Errorf("%w: %d finding(s)", ErrFindings, len(v.report.Findings))
+		return err
+	}
+	return err
+}
+
+// report writes the verdict in the requested format. In text, waived and skipped rules are
+// listed only when verbose.
+func report(out io.Writer, v verdict, format string) (err error) {
+	if format == "json" {
+		err = writeJSON(out, v.report, len(v.change.Files))
+		return err
+	}
+	for _, f := range v.report.Findings {
 		fmt.Fprintln(out, f.String())
 	}
 	if checkVerbose {
-		for _, f := range rep.Waived {
+		for _, f := range v.report.Waived {
 			fmt.Fprintln(out, "waived: "+f.String())
 		}
-		for _, s := range rep.Skipped {
+		for _, s := range v.report.Skipped {
 			fmt.Fprintln(out, "skipped: "+s)
 		}
 	}
-	if len(rep.Findings) > 0 {
-		err = fmt.Errorf("%w: %d finding(s)", ErrFindings, len(rep.Findings))
-		return err
+	if len(v.report.Findings) == 0 {
+		fmt.Fprintf(out, "aspis: %d staged file(s) pass; %d waived, %d skipped\n", len(v.change.Files), len(v.report.Waived), len(v.report.Skipped))
 	}
-	fmt.Fprintf(out, "aspis: %d staged file(s) pass; %d waived, %d skipped\n", len(chg.Files), len(rep.Waived), len(rep.Skipped))
 	return err
 }
 

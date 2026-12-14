@@ -28,6 +28,10 @@ func StageFiles(t *testing.T, files map[string]string) (root string) {
 	if err != nil {
 		t.Fatalf("failed to configure test repository: %v", err)
 	}
+	_, err = git(ctx, root, "config", "commit.gpgsign", "false")
+	if err != nil {
+		t.Fatalf("failed to configure test repository: %v", err)
+	}
 	for name, content := range files {
 		full := filepath.Join(root, name)
 		err = os.MkdirAll(filepath.Dir(full), 0o750)

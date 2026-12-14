@@ -65,9 +65,31 @@ A rule has an identifier, a tier, a scope, a rationale, and a kind:
 The rules that ship with this repository are the author's. They are an example of the format, not a
 requirement of the tool.
 
+## Usage
+
+Build with `make build`; the binary lands in `bin/aspis`. Run it from inside the repository whose staged
+change is to be judged. The rule set defaults to `rules/aspis.yaml` or the path in `ASPIS_RULES`.
+
+```
+aspis check                          # judge the staged files
+aspis check --message msg.txt -v     # also judge the commit message; list waived and skipped rules
+aspis check --format json            # the same report as a document, for agents and tooling
+aspis commit -F msg.txt              # judge, then commit with a sign-off only on green
+aspis rules list                     # show the mounted rule set
+```
+
+`check` and `commit` exit 0 on a pass and 100 when a finding stands. `commit` never records a change that
+did not pass, and always adds `Signed-off-by` under the operator's git identity; signing follows the
+repository's git configuration.
+
+Per-repository configuration lives in `.aspis.yaml` (gates to enable, such as `dco` or `public`) and
+waivers in `.aspis/exceptions.yaml`, each with a rule, an optional path glob, a reason, and an optional
+expiry. Waived findings are reported, never hidden.
+
 ## Status
 
-Pre-release. The rule set is being lifted from prose before any code enforces it.
+Pre-release. `check` and `commit` work against the shipped rule set; the hook that routes an agent's
+commits through them, the second reader, and the exemplar index are next.
 
 ## License
 

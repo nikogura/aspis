@@ -1,0 +1,104 @@
+// Copyright 2026 Nik Ogura. Licensed under the Apache License, Version 2.0.
+// See the LICENSE file for the full text.
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/nikogura/aspis/pkg/repo"
+)
+
+const apacheHeader = "// Copyright 2026 Example. Licensed under the Apache License, Version 2.0.\n"
+
+func gitLog(t *testing.T, root string) (log string) {
+	t.Helper()
+	cmd := exec.CommandContext(context.Background(), "git", "log", "--format=%s%n%(trailers)")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		log = ""
+		return log
+	}
+	log = string(out)
+	return log
+}
+
+func runCommitCommand(t *testing.T, args ...string) (out string, err error) {
+	t.Helper()
+	var buf bytes.Buffer
+	rootCmd.SetOut(&buf)
+	rootCmd.SetErr(&buf)
+	rootCmd.SetArgs(append([]string{"commit"}, args...))
+	err = rootCmd.Execute()
+	out = buf.String()
+	return out, err
+}
+
+func TestCommitRefusesAndLeavesNothingBehind(t *testing.T) {
+	rules := shippedRules(t)
+	root := repo.StageFiles(t, map[string]string{
+		"go.mod":   "module example.com/x\n\ngo 1.27\n",
+		"pkg/a.go": "package a\n",
+		"Makefile": "lint:\n\t@true\ntest:\n\t@true\n",
+	})
+	inDir(t, root)
+	out, err := runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: add a\n"))
+	if !errors.Is(err, ErrFindings) {
+		t.Fatalf("expected the commit to be refused, got %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "CONV-GO-002") {
+		t.Fatalf("expected the findings to be printed, got:\n%s", out)
+	}
+	if log := gitLog(t, root); log != "" {
+		t.Fatalf("expected no commit to exist, got log:\n%s", log)
+	}
+}
+
+func TestCommitRecordsGreenChangeWithSignoff(t *testing.T) {
+	rules := shippedRules(t)
+	root := repo.StageFiles(t, map[string]string{
+		"go.mod":        "module example.com/x\n\ngo 1.27\n",
+		"pkg/a.go":      apacheHeader + "package a\n",
+		"pkg/a_test.go": apacheHeader + "package a\n",
+		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
+	})
+	inDir(t, root)
+	out, err := runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
+	if err != nil {
+		t.Fatalf("expected the commit to land, got %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "aspis: committed ") {
+		t.Fatalf("expected the new hash to be reported, got:\n%s", out)
+	}
+	log := gitLog(t, root)
+	if !strings.HasPrefix(log, "feat(a): add the a package\n") || !strings.Contains(log, "Signed-off-by: Aspis Test <aspis@example.com>") {
+		t.Fatalf("expected the judged message with a sign-off, got log:\n%s", log)
+	}
+	if strings.Count(log, "Signed-off-by") != 1 {
+		t.Fatalf("expected exactly one sign-off, got log:\n%s", log)
+	}
+}
+
+func TestCommitRequiresMessageAndStagedFiles(t *testing.T) {
+	rules := shippedRules(t)
+	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
+	inDir(t, root)
+	commitMessageFile = ""
+	_, err := runCommitCommand(t, "--rules", rules)
+	if !errors.Is(err, ErrNoMessage) {
+		t.Fatalf("expected ErrNoMessage, got %v", err)
+	}
+
+	empty := repo.StageFiles(t, map[string]string{})
+	inDir(t, empty)
+	_, err = runCommitCommand(t, "--rules", rules, "-F", repo.MessageFile(t, "feat: nothing\n"))
+	if !errors.Is(err, repo.ErrNothingStaged) {
+		t.Fatalf("expected ErrNothingStaged, got %v", err)
+	}
+}
