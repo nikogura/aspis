@@ -65,8 +65,10 @@ A rule has an identifier, a tier, a scope, a rationale, and a kind:
 Two rule sets ship with this repository:
 
 - `rules/base.yaml` is what any maintainer would accept without argument: the repository's own checks pass,
-  no secrets in the tree, the gate's configuration is human-only, DCO where the repository enables it. It is
-  the default `make install` puts in place.
+  no secrets in the tree, the gate's configuration is human-only, DCO where the repository enables it, and
+  state is read, not remembered. That last one is the condition under which a gate means anything: a claim
+  of "passes", "installed", or "committed" carries the read that produced it, or it is a guess in the voice
+  of a fact. The base set is the default `make install` puts in place.
 - `rules/nikogura.yaml` is the author's complete house set, and what this repository is held to. It is an
   example of how to write one, not a requirement of the tool. Nothing in the binary knows a license header,
   a commit subject form, or a forbidden path; every one of those is a regex or a glob in a rule, and the set
