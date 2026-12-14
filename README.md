@@ -74,10 +74,16 @@ Two rule sets ship with this repository:
 
 ## Installation
 
+Dependencies are vendored and the build reads only `vendor/`: no network, no module cache, the same binary
+on a laptop, in CI, and in an air gap. `make vendor` refreshes the tree after a change to `go.mod`. Build as
+yourself; `make install` never builds, it only copies what you built, because a proctor compiled by the
+account that must be unable to rewrite it has the boundary backwards.
+
 ```
 make build                                    # bin/aspis, for development; commit refuses to run from here
 sudo make install                             # the base rule set
 sudo make install RULES=rules/nikogura.yaml   # a house rule set
+sudo make install-hook                        # the Claude Code hook, under managed settings
 ```
 
 Install places the root-owned binary at `/usr/local/bin/aspis`, the rule set at `/etc/aspis/rules.yaml`, and,
@@ -161,8 +167,9 @@ agent runs as, and every piece of the gate sits on the far side of it:
   the standard is not a change under it.
 - **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
-  binary in a writable tree, not from source. Install it through managed settings under `/etc/claude-code`,
-  root-owned, not `~/.claude`, which the agent can write. The hook has its own test cases, run by `make test`.
+  binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,
+  root-owned, with a managed `settings` file that names it; managed settings override `~/.claude`, which the
+  agent can write. The hook has its own test cases, run by `make test`.
 
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
 the tests, which the author can edit along with the code. That is what the second reader is for.

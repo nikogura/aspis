@@ -5,16 +5,16 @@ BIN := bin
 GOLANGCI_LINT := $(BIN)/golangci-lint
 NAMEDRETURNS  := $(BIN)/namedreturns
 
-.PHONY: all build test test-hook lint deps clean install checksums
+.PHONY: all build test test-hook lint deps clean install install-hook checksums vendor
 
 all: lint test build
 
 build:
 	mkdir -p $(BIN)
-	CGO_ENABLED=0 go build -trimpath -o $(BIN)/aspis .
+	CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis .
 
 test: test-hook
-	go test -race -count=1 -cover ./...
+	go test -mod=vendor -race -count=1 -cover ./...
 
 # The Claude Code hook is code too.
 test-hook:
@@ -46,11 +46,15 @@ clean:
 # Sidecars beside the binary (bin/aspis.sha256, .asc, .att.json, .att.json.asc) and the rule set
 # are installed when present; see README.md, "Verification". The config is installed only when
 # absent, so an operator's policy survives a reinstall. The hook is installed separately.
+#
+# Install never builds. The operator builds as themselves (make build) and root only copies: a
+# proctor compiled by the account that must be unable to rewrite it has the boundary backwards.
 PREFIX ?= /usr/local
 ETC ?= /etc/aspis
 RULES ?= rules/base.yaml
 SIDECARS := .sha256 .asc .att.json .att.json.asc
-install: build
+install:
+	@test -x $(BIN)/aspis || { echo "$(BIN)/aspis is missing: run make build as yourself first"; exit 1; }
 	install -d $(PREFIX)/bin $(ETC)
 	install -m 0755 $(BIN)/aspis $(PREFIX)/bin/aspis
 	install -m 0644 $(RULES) $(ETC)/rules.yaml
@@ -65,6 +69,29 @@ install: build
 # act, with their own key:
 #   gpg --armor --detach-sign bin/aspis
 #   gpg --armor --detach-sign $(RULES)
-checksums: build
+checksums:
+	@test -x $(BIN)/aspis || { echo "$(BIN)/aspis is missing: run make build as yourself first"; exit 1; }
 	cd $(BIN) && sha256sum aspis > aspis.sha256
 	cd $(dir $(RULES)) && sha256sum $(notdir $(RULES)) > $(notdir $(RULES)).sha256
+
+# Install the Claude Code hook where the agent cannot rewrite it: the script under
+# /etc/claude-code/hooks and a managed-settings.json that names it, both root-owned. Managed
+# settings override user settings and merge with them, so the hook in ~/.claude may stay or go.
+# Run as root (sudo make install-hook). When a managed-settings.json already exists it is left
+# alone and the stanza to merge is printed instead.
+CLAUDE_ETC ?= /etc/claude-code
+install-hook:
+	install -d $(CLAUDE_ETC)/hooks
+	install -m 0755 scripts/claude-code-hook.sh $(CLAUDE_ETC)/hooks/aspis-commit-gate.sh
+	@if [ -f $(CLAUDE_ETC)/managed-settings.json ]; then \
+		echo "$(CLAUDE_ETC)/managed-settings.json exists; merge this stanza into it:"; \
+		cat scripts/managed-settings.json; \
+	else \
+		install -m 0644 scripts/managed-settings.json $(CLAUDE_ETC)/managed-settings.json; \
+		echo "installed $(CLAUDE_ETC)/managed-settings.json"; \
+	fi
+
+# Dependencies are vendored. The build reads only vendor/, never the network or a module cache,
+# so it is identical on a laptop, in CI, and in an air gap. Re-run after changing go.mod.
+vendor:
+	go mod vendor

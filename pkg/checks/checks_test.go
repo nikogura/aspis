@@ -248,3 +248,19 @@ func TestRepoChecks(t *testing.T) {
 		t.Fatalf("expected a repository with no oracle to be refused, got %+v", none.Findings)
 	}
 }
+
+func TestSetExcludeAppliesToEveryRule(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("V", aspis.Check{Type: "regex-forbid", Patterns: []string{`forbidden`}}, aspis.Scope{})
+	set := aspis.RuleSet{Version: 1, Exclude: []string{"vendor/**"}, Rules: []aspis.Rule{rule}}
+	root := repo.StageFiles(t, map[string]string{"vendor/x/x.go": "forbidden\n", "pkg/y.go": "forbidden\n"})
+	chg := repo.MustLoad(t, root, "")
+	rep, err := DefaultRegistry().Run(context.Background(), set, &chg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != "pkg/y.go" {
+		t.Fatalf("expected the vendored file to be excluded and pkg/y.go flagged, got %+v", rep.Findings)
+	}
+}

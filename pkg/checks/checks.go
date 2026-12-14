@@ -82,6 +82,7 @@ func DefaultRegistry() (reg Registry) {
 // rules outside scope are listed as skipped.
 func (reg Registry) Run(ctx context.Context, set aspis.RuleSet, chg *repo.Change, now time.Time) (rep Report, err error) {
 	for _, rule := range set.Rules {
+		rule.Scope.Exclude = append(append([]string{}, set.Exclude...), rule.Scope.Exclude...)
 		if rule.Kind != aspis.KindMechanical {
 			rep.Skipped = append(rep.Skipped, rule.ID+" (reader)")
 			continue

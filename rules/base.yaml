@@ -9,6 +9,9 @@
 
 version: 1
 
+# Paths no rule in this set selects. Vendored code is judged where it came from, not here.
+exclude: ["vendor/**"]
+
 rules:
   - id: INV-001
     title: The Repository's Own Checks Pass

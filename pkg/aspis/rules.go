@@ -82,8 +82,11 @@ type Rule struct {
 
 // RuleSet is a versioned collection of rules.
 type RuleSet struct {
-	Version int    `yaml:"version"`
-	Rules   []Rule `yaml:"rules"`
+	Version int `yaml:"version"`
+	// Exclude lists path globs no rule in the set ever selects, such as vendored code: it is
+	// judged where it came from, not here.
+	Exclude []string `yaml:"exclude"`
+	Rules   []Rule   `yaml:"rules"`
 }
 
 // ErrInvalidRuleSet is returned, wrapped, for any structural defect in a rule set.
