@@ -30,7 +30,7 @@ var rulesListCmd = &cobra.Command{
 		var set aspis.RuleSet
 		set, err = aspis.LoadRules(rulesFile)
 		if err != nil {
-			err = fmt.Errorf("failed to load rules from %s: %w", rulesFile, err)
+			err = rulesLoadError(rulesFile, err)
 			return err
 		}
 		err = writeRuleTable(cmd, set)

@@ -65,9 +65,21 @@ func judge(cmd *cobra.Command, set aspis.RuleSet, chg repo.Change) (v verdict, e
 	v.change = chg
 	v.report, err = checks.DefaultRegistry().Run(cmd.Context(), set, &v.change, time.Now())
 	if err != nil {
+		err = fmt.Errorf("failed to run the rules: %w", err)
 		return v, err
 	}
 	return v, err
+}
+
+// rulesLoadError wraps a failure to load the rule set at path. When the path is the installed
+// set, the likeliest cause is named: a binary upgraded before its rules refuses the old shape,
+// correctly, and the cure is to install the rules that match it.
+func rulesLoadError(path string, err error) (wrapped error) {
+	wrapped = fmt.Errorf("failed to load rules from %s: %w", path, err)
+	if path == installedRules {
+		wrapped = fmt.Errorf("%w; if the binary was upgraded before its rules, run sudo make install RULES=<rule set> so the two match", wrapped)
+	}
+	return wrapped
 }
 
 func runCheck(cmd *cobra.Command) (err error) {
@@ -75,7 +87,7 @@ func runCheck(cmd *cobra.Command) (err error) {
 	var set aspis.RuleSet
 	set, err = aspis.LoadRules(rulesFile)
 	if err != nil {
-		err = fmt.Errorf("failed to load rules from %s: %w", rulesFile, err)
+		err = rulesLoadError(rulesFile, err)
 		return err
 	}
 	var chg repo.Change

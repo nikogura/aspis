@@ -89,7 +89,9 @@ sudo make install-hook                        # the Claude Code hook, under mana
 ```
 
 Install places the root-owned binary at `/usr/local/bin/aspis`, the rule set at `/etc/aspis/rules.yaml`, and,
-if none exists yet, the configuration at `/etc/aspis/config.yaml`. `check` reads rules from `/etc/aspis/rules.yaml`
+if none exists yet, the configuration at `/etc/aspis/config.yaml`. The binary and the rule set are installed
+together, always: a newer binary refuses an older set's shape, correctly, and says so, and the cure is the
+same `make install` with the matching `RULES`. `check` reads rules from `/etc/aspis/rules.yaml`
 or the path in `--rules` or `ASPIS_RULES`; `commit` reads only the installed set. The working tree is never
 a default. During development pass `--rules rules/nikogura.yaml` to `check`.
 
@@ -176,7 +178,10 @@ agent runs as, and every piece of the gate sits on the far side of it:
   whole index as it stood on that HEAD, and committed onto a HEAD that moved while the oracle ran it would
   also undo whatever landed in between, a human's own fix in their own window among them. A moved HEAD
   refuses the commit, and the change is judged again. The message committed is the message judged, passed to
-  git from memory rather than re-read from the file. Trust in the binary and the rule set is established before the rules are parsed,
+  git from memory rather than re-read from the file. The sign-off is added by git's own trailer handling,
+  which reads the repository's configuration, where `trailer.*.cmd` can substitute any command's output
+  into a trailer after judgement; so the result is held to one invariant, the judged message plus exactly
+  the expected `Signed-off-by` line, and anything else is refused. Trust in the binary and the rule set is established before the rules are parsed,
   and the bytes verified are the bytes parsed.
 - **Rule files live beside the rules.** A `patterns_from` list resolves only inside the rules directory:
   never an absolute path, never a parent, never the environment. The forbidden-terms list for the `public`
@@ -194,11 +199,22 @@ agent runs as, and every piece of the gate sits on the far side of it:
   binding in both directions: when a signature is made, the format is forced to OpenPGP and the program to the
   pinned gpg, so `gpg.format` and any program the repository names play no part; when none is made, git is told
   so explicitly. Aspis never calls gpg itself; git does, and go-crypto verifies the proctor's own signatures.
+- **The identity is not the repository's to name.** A commit the proctor records is a claim about who
+  certified the change, so the author, committer, and sign-off come from `commit.identity` in the system
+  configuration when it is set, and otherwise from git's system and global configuration; the repository's
+  own `user.name` and `user.email`, which the author of the change writes, are never consulted. The identity
+  is set in the environment of the one git call that records it, and no `GIT_*` variable from the invoking
+  environment reaches any git call, since that environment is the author's too. The preview names the
+  identity and where it came from before the commit is made.
 - **Every state git knows is named.** The staged change is read by state with rename detection off, so a
   rename is an addition and a deletion and the old path is seen; a file replaced by a symbolic link is content
   to be read; a deletion is a path every path rule sees; and a state this tool does not name, such as an
-  unresolved merge, refuses the change rather than passing it. Removing or renaming away a rule file is
-  refused by INV-009 the same as editing one. A change that only deletes is still judged and committed.
+  unresolved merge, refuses the change rather than passing it. An intent-to-add entry is refused by name,
+  since no rule sees it and no tree carries it. A merge, rebase, cherry-pick, revert, or bisect in progress,
+  resolved or not, refuses the change before judgement: a plumbing commit records one parent and clears no
+  state, so a resolved merge would land with its history lost, and those operations are human work.
+  Removing or renaming away a rule file is refused by INV-009 the same as editing one. A change that only
+  deletes is still judged and committed.
 - **The oracle judges what lands.** The repository's own checks run in the work tree and the commit lands the
   index, so the two must agree: unstaged modifications to tracked files, or untracked files that are not
   ignored, are refused before the oracle runs. Stage everything or stash it. Materialising the index into a
@@ -210,8 +226,9 @@ agent runs as, and every piece of the gate sits on the far side of it:
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,
   root-owned, with a managed `settings` file that names it; managed settings override `~/.claude`, which the
-  agent can write. The command text is flattened to one line before it is matched, so a command split across
-  continuation lines is seen whole, and a match ends at any shell metacharacter, not only at whitespace. The
+  agent can write. The command text is normalized the way the shell normalizes it before it is matched: a
+  continuation is removed so the fragments join into one word, other line breaks separate, quotes may wrap
+  the subcommand and flag values, and a match ends at any shell metacharacter, not only at whitespace. The
   hook has its own test cases, run by `make test`.
 
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and

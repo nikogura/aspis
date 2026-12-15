@@ -18,7 +18,7 @@ func TestCommitRecordsStagedChange(t *testing.T) {
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	msg := MessageFile(t, "feat: add a\n\nBody.\n")
 	c := MustLoad(t, root, msg)
-	hash, err := c.Commit(context.Background(), CommitOptions{})
+	hash, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v", err)
 	}
@@ -42,14 +42,14 @@ func TestCommitRefusesEmptyIndexAndEmptyMessage(t *testing.T) {
 	t.Parallel()
 
 	empty := MustLoad(t, StageFiles(t, map[string]string{}), MessageFile(t, "feat: x\n"))
-	_, err := empty.Commit(context.Background(), CommitOptions{})
+	_, err := empty.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if !errors.Is(err, ErrNothingStaged) {
 		t.Fatalf("expected ErrNothingStaged, got %v", err)
 	}
 
 	blank := MessageFile(t, "   \n")
 	staged := MustLoad(t, StageFiles(t, map[string]string{"a.txt": "a\n"}), blank)
-	_, err = staged.Commit(context.Background(), CommitOptions{})
+	_, err = staged.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("expected an empty-message error, got %v", err)
 	}
@@ -67,7 +67,7 @@ func TestCommitRefusesAnIndexChangedAfterJudgement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Commit(context.Background(), CommitOptions{})
+	_, err = c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if !errors.Is(err, ErrIndexChanged) {
 		t.Fatalf("expected ErrIndexChanged, got %v", err)
 	}
@@ -92,7 +92,7 @@ func TestCommitRefusesAHeadThatMovedAfterJudgement(t *testing.T) {
 		t.Fatalf("expected an unborn HEAD to be recorded as empty, got %q", c.Head)
 	}
 	racing := LandWithoutIndex(t, root, "b.txt", "the human's fix\n")
-	_, err := c.Commit(ctx, CommitOptions{})
+	_, err := c.Commit(ctx, CommitOptions{Identity: TestIdentity})
 	if !errors.Is(err, ErrHeadChanged) {
 		t.Fatalf("expected ErrHeadChanged, got %v", err)
 	}
@@ -115,7 +115,7 @@ func TestCommitRefusesAHeadThatMovedAfterJudgement(t *testing.T) {
 	if again.Head != racing {
 		t.Fatalf("expected the new judgement to record HEAD %s, got %q", racing, again.Head)
 	}
-	hash, err := again.Commit(ctx, CommitOptions{})
+	hash, err := again.Commit(ctx, CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatalf("expected the fresh judgement to commit, got %v", err)
 	}
@@ -148,7 +148,7 @@ func TestCommitUsesTheJudgedMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Commit(context.Background(), CommitOptions{})
+	_, err = c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v", err)
 	}
@@ -174,7 +174,7 @@ func TestCommitRunsNoRepositoryHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err = c.Commit(context.Background(), CommitOptions{})
+	_, err = c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v", err)
 	}
@@ -191,7 +191,7 @@ func TestCommitRefusesAnUnjudgedChange(t *testing.T) {
 	t.Parallel()
 
 	c := Change{Root: t.TempDir(), Files: []string{"a.txt"}, Message: "feat: x\n"}
-	_, err := c.Commit(context.Background(), CommitOptions{})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if !errors.Is(err, ErrUnjudged) {
 		t.Fatalf("expected ErrUnjudged, got %v", err)
 	}
@@ -204,7 +204,7 @@ func TestCommitRequireSigningOverridesRepositoryConfig(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{RequireSigning: true, GPG: "/bin/false"})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity, RequireSigning: true, GPG: "/bin/false"})
 	if err == nil {
 		t.Fatal("expected a forced signature through a gpg that cannot sign to fail the commit")
 	}
@@ -219,7 +219,7 @@ func TestCommitAddsTheSignoffOnce(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\n\nSigned-off-by: Aspis Test <aspis@example.com>\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestCommitLandsExactlyTheJudgedTree(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a and b\n"))
-	hash, err := c.Commit(context.Background(), CommitOptions{})
+	hash, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestCommitWithoutGPGWhenNotSigning(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{GPG: "/nonexistent/gpg"})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity, GPG: "/nonexistent/gpg"})
 	if err != nil {
 		t.Fatalf("expected an unsigned commit to land without gpg, got %v", err)
 	}
@@ -272,7 +272,7 @@ func TestCommitAppendsToAnExistingTrailerBlock(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\n\nSigned-off-by: Alice <alice@example.com>\nCo-authored-by: Bob <bob@example.com>\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,11 +296,11 @@ func TestWillSignRefusesAnUnreadableDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err = c.WillSign(ctx, CommitOptions{})
+	_, err = c.WillSign(ctx, CommitOptions{Identity: TestIdentity})
 	if err == nil {
 		t.Fatal("expected an unreadable commit.gpgsign to be an error, not a silent no")
 	}
-	_, err = c.Commit(ctx, CommitOptions{GPG: "/nonexistent/gpg"})
+	_, err = c.Commit(ctx, CommitOptions{Identity: TestIdentity, GPG: "/nonexistent/gpg"})
 	if err == nil {
 		t.Fatal("expected the commit to refuse when the signing decision cannot be read")
 	}
@@ -316,7 +316,7 @@ func TestCommitOfOnlyDeletions(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := MustLoad(t, root, MessageFile(t, "chore: remove gone\n"))
-	_, err = c.Commit(context.Background(), CommitOptions{})
+	_, err = c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatalf("expected a deletion-only change to be committable, got %v", err)
 	}
@@ -329,7 +329,7 @@ func TestCommitSignoffFollowsGitTrailerRules(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\nNote: rollback plan in the runbook\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}

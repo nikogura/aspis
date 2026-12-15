@@ -25,8 +25,16 @@ verify:
 # How the proctor records a commit. The repository's own git configuration is writable by the
 # author of a change, so a signing requirement that matters lives here: with require_signing on,
 # every commit the proctor records is made with commit.gpgsign forced on.
+#
+# identity, when set, is the author, committer, and sign-off of every commit the proctor records,
+# whatever any git configuration says. Unset, the identity comes from git's system and global
+# configuration; the repository's own user.name and user.email are never consulted, since a
+# commit the proctor records is a claim about who certified the change.
 commit:
   require_signing: false
+  # identity:
+  #   name: Nik Ogura
+  #   email: nik.ogura@gmail.com
 
 # The programs the gate runs, by absolute path. A name looked up on PATH is a name the author of
 # a change can shadow with a shim; these are held to the same ownership test as the rules.

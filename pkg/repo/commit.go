@@ -33,6 +33,29 @@ var ErrUnjudged = errors.New("the change was not loaded by Load and cannot be co
 // tree and message. It cannot happen by construction; it is checked anyway.
 var ErrCommitMismatch = errors.New("the landed commit is not what was judged")
 
+// ErrMessageRewritten is returned, wrapped, when adding the sign-off changed the message by
+// anything other than the one sign-off line. The trailer step runs git, and git reads the
+// repository's configuration, where trailer.*.cmd can substitute the output of any command
+// into a trailer after the message was judged. Whatever the configuration does, the result
+// must be the judged message plus exactly the expected line, or nothing lands.
+var ErrMessageRewritten = errors.New("adding the sign-off changed the message")
+
+// ErrNoIdentity is returned, wrapped, when no committer identity is available from a scope the
+// author of the change does not write.
+var ErrNoIdentity = errors.New("no committer identity in a trusted scope")
+
+// Identity is the name and address a commit is recorded under, and signed off by.
+type Identity struct {
+	Name  string
+	Email string
+}
+
+// String renders the identity as git writes it.
+func (id Identity) String() (s string) {
+	s = id.Name + " <" + id.Email + ">"
+	return s
+}
+
 // CommitOptions govern how the commit is recorded.
 type CommitOptions struct {
 	// RequireSigning signs the commit regardless of the repository's own configuration, which
@@ -42,10 +65,15 @@ type CommitOptions struct {
 	// ownership test, only when a signature will be made; a host without gpg commits unsigned
 	// changes as before. Empty leaves the program to git's configuration.
 	GPG string
+	// Identity, when set, is the author, committer, and sign-off of every commit, pinned from
+	// the system configuration. When empty the identity is read from git's system and global
+	// configuration only; the repository's own configuration, which the author of the change
+	// writes, never names who certified a change.
+	Identity Identity
 }
 
-// Commit records the judged tree as a commit on HEAD, under the operator's git identity, with
-// a sign-off trailer, using the judged message bytes. It is built from plumbing: the tree
+// Commit records the judged tree as a commit on HEAD, under the pinned or trusted identity,
+// with a sign-off trailer, using the judged message bytes. It is built from plumbing: the tree
 // object written when the change was loaded is committed directly with commit-tree, onto the
 // HEAD recorded at the same moment, and HEAD is advanced with update-ref against that recorded
 // value, which is atomic, including on an unborn branch, where the ref must not yet exist. No
@@ -75,8 +103,13 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 		err = fmt.Errorf("%w: judged %.12s, found %.12s", ErrIndexChanged, c.Tree, tree)
 		return hash, err
 	}
+	var id Identity
+	id, _, err = c.Identity(ctx, opts)
+	if err != nil {
+		return hash, err
+	}
 	var message string
-	message, err = c.signedOff(ctx)
+	message, err = c.signedOff(ctx, id)
 	if err != nil {
 		return hash, err
 	}
@@ -106,13 +139,16 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 			return hash, err
 		}
 	}
-	hash, err = c.record(ctx, message, parent, opts, sign)
+	hash, err = c.record(ctx, message, parent, id, opts, sign)
 	return hash, err
 }
 
 // record builds the commit object from the judged tree and advances HEAD to it, atomically
-// against the HEAD that was read, then reads the result back.
-func (c *Change) record(ctx context.Context, message string, parent string, opts CommitOptions, sign bool) (hash string, err error) {
+// against the HEAD that was read, then reads the result back. The author and committer are
+// set in the environment of the one git call that records them, so neither the repository's
+// configuration nor the invoking environment, which the author of the change controls, has a
+// say in whose name the commit carries.
+func (c *Change) record(ctx context.Context, message string, parent string, id Identity, opts CommitOptions, sign bool) (hash string, err error) {
 	args := signingArgs(opts, sign)
 	args = append(args, "commit-tree", c.Tree)
 	if parent != "" {
@@ -123,8 +159,12 @@ func (c *Change) record(ctx context.Context, message string, parent string, opts
 	} else {
 		args = append(args, "--no-gpg-sign")
 	}
+	env := []string{
+		"GIT_AUTHOR_NAME=" + id.Name, "GIT_AUTHOR_EMAIL=" + id.Email,
+		"GIT_COMMITTER_NAME=" + id.Name, "GIT_COMMITTER_EMAIL=" + id.Email,
+	}
 	var out []byte
-	out, err = gitInput(ctx, c.Root, []byte(message), args...)
+	out, err = gitRun(ctx, c.Root, env, []byte(message), args...)
 	if err != nil {
 		err = fmt.Errorf("failed to build the commit: %w", err)
 		return hash, err
@@ -178,6 +218,57 @@ func (c *Change) WillSign(ctx context.Context, opts CommitOptions) (sign bool, e
 	return sign, err
 }
 
+// Identity resolves who the commit is recorded under: the identity pinned in the system
+// configuration when there is one, otherwise user.name and user.email from git's system and
+// global scopes only. The repository's own configuration is never consulted, since the author
+// of the change writes it, and a commit the proctor records is a claim about who certified the
+// change. pinned reports which source answered.
+func (c *Change) Identity(ctx context.Context, opts CommitOptions) (id Identity, pinned bool, err error) {
+	if opts.Identity.Name != "" && opts.Identity.Email != "" {
+		id = opts.Identity
+		pinned = true
+		return id, pinned, err
+	}
+	id.Name, err = trustedConfig(ctx, c.Root, "user.name")
+	if err != nil {
+		return id, pinned, err
+	}
+	id.Email, err = trustedConfig(ctx, c.Root, "user.email")
+	if err != nil {
+		return id, pinned, err
+	}
+	if id.Name == "" || id.Email == "" {
+		err = fmt.Errorf("%w: set commit.identity in the system configuration, or user.name and user.email in the global git configuration; the repository's own configuration is not consulted", ErrNoIdentity)
+		return id, pinned, err
+	}
+	return id, pinned, err
+}
+
+// trustedConfig reads one key from git's system and global configuration, the last value set
+// in either, and ignores the repository's own and any scope below it.
+func trustedConfig(ctx context.Context, root string, key string) (value string, err error) {
+	var out []byte
+	var found bool
+	out, found, err = gitMaybe(ctx, root, "config", "--show-scope", "--get-all", key)
+	if err != nil {
+		err = fmt.Errorf("failed to read %s: %w", key, err)
+		return value, err
+	}
+	if !found {
+		return value, err
+	}
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		scope, v, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if scope == "system" || scope == "global" {
+			value = v
+		}
+	}
+	return value, err
+}
+
 // verifyLanded reads the commit object back, through plumbing immune to the repository's
 // encoding configuration, and confirms it carries the judged tree and message.
 func (c *Change) verifyLanded(ctx context.Context, hash string, message string) (err error) {
@@ -221,45 +312,49 @@ func headCommit(ctx context.Context, root string) (hash string, err error) {
 	var out []byte
 	out, err = git(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
+		err = fmt.Errorf("failed to read HEAD: %w", err)
 		return hash, err
 	}
 	hash = strings.TrimSpace(string(out))
 	return hash, err
 }
 
-// committerIdent returns "Name <email>" for the committer git would use.
-func committerIdent(ctx context.Context, root string) (ident string, err error) {
-	var out []byte
-	out, err = git(ctx, root, "var", "GIT_COMMITTER_IDENT")
-	if err != nil {
-		err = fmt.Errorf("failed to read the committer identity: %w", err)
-		return ident, err
-	}
-	raw := strings.TrimSpace(string(out))
-	end := strings.LastIndex(raw, ">")
-	if end < 0 {
-		err = fmt.Errorf("unexpected committer identity %q", raw)
-		return ident, err
-	}
-	ident = raw[:end+1]
-	return ident, err
-}
-
-// signedOff returns the judged message with the committer's Signed-off-by trailer, placed by
+// signedOff returns the judged message with the identity's Signed-off-by trailer, placed by
 // git itself through interpret-trailers, so where a trailer block begins and whether one
-// already exists follow git's own rules rather than a copy of them.
-func (c *Change) signedOff(ctx context.Context) (message string, err error) {
-	var ident string
-	ident, err = committerIdent(ctx, c.Root)
-	if err != nil {
-		return message, err
-	}
+// already exists follow git's own rules rather than a copy of them. The call runs without the
+// system or global configuration, and whatever configuration still reaches it, the result is
+// held to one invariant: it is the judged message with exactly the expected line added, or
+// unchanged because that line was already there. Anything else is refused.
+func (c *Change) signedOff(ctx context.Context, id Identity) (message string, err error) {
+	trailer := "Signed-off-by: " + id.String()
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	var out []byte
-	out, err = gitInput(ctx, c.Root, []byte(c.Message), "interpret-trailers", "--if-exists", "addIfDifferent", "--trailer", "Signed-off-by: "+ident)
+	out, err = gitRun(ctx, c.Root, env, []byte(c.Message), "interpret-trailers", "--if-exists", "addIfDifferent", "--trailer", trailer)
 	if err != nil {
 		err = fmt.Errorf("failed to add the sign-off: %w", err)
 		return message, err
 	}
 	message = string(out)
+	err = checkSignOff(c.Message, message, trailer)
 	return message, err
+}
+
+// checkSignOff admits exactly three results from the trailer step: the judged message with the
+// trailer line appended to its trailer block, the judged message with a new trailer block
+// holding only that line, or the judged message unchanged when it already carries the line.
+func checkSignOff(judged string, signed string, trailer string) (err error) {
+	base := strings.TrimRight(judged, "\n") + "\n"
+	switch signed {
+	case base + trailer + "\n", base + "\n" + trailer + "\n":
+		return err
+	case base:
+		if strings.Contains(base, "\n"+trailer+"\n") {
+			return err
+		}
+		err = fmt.Errorf("%w: the sign-off %q was not added", ErrMessageRewritten, trailer)
+		return err
+	default:
+		err = fmt.Errorf("%w: the result differs from the judged message by more than the line %q; the repository's trailer configuration is not trusted", ErrMessageRewritten, trailer)
+		return err
+	}
 }

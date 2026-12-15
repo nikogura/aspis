@@ -165,3 +165,8 @@ func LandWithoutIndex(t *testing.T, root string, name string, content string) (h
 	}
 	return hash
 }
+
+// TestIdentity is the identity tests commit under, matching the user configured by StageFiles.
+//
+//nolint:gochecknoglobals // a test fixture shared with consumers' tests
+var TestIdentity = Identity{Name: "Aspis Test", Email: "aspis@example.com"}

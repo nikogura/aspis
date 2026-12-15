@@ -252,6 +252,18 @@ func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
 	if err != nil || !c.Commit.RequireSigning || c.Verify != DefaultPolicy() {
 		t.Fatalf("expected signing required and default verification, got %+v %v", c, err)
 	}
+
+	write(t, cfg, "commit:\n  identity:\n    name: Nik Ogura\n    email: nik@example.com\n")
+	c, err = LoadConfig(cfg)
+	if err != nil || c.Commit.Identity != (Identity{Name: "Nik Ogura", Email: "nik@example.com"}) {
+		t.Fatalf("expected the pinned identity, got %+v %v", c.Commit, err)
+	}
+
+	write(t, cfg, "commit:\n  identity:\n    name: Nik Ogura\n")
+	_, err = LoadConfig(cfg)
+	if !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("expected a half identity to be refused, got %v", err)
+	}
 }
 
 func TestLoadConfigIsStrictAndPinsTools(t *testing.T) {

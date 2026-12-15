@@ -111,6 +111,14 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	if err != nil {
 		return c, err
 	}
+	err = noOperationInProgress(ctx, c.Root)
+	if err != nil {
+		return c, err
+	}
+	err = noIntentToAdd(ctx, c.Root)
+	if err != nil {
+		return c, err
+	}
 	c.Files, c.Deleted, err = stagedPaths(ctx, c.Root)
 	if err != nil {
 		return c, err
@@ -226,13 +234,36 @@ func indexTree(ctx context.Context, root string) (tree string, err error) {
 }
 
 func git(ctx context.Context, dir string, args ...string) (out []byte, err error) {
-	out, err = gitInput(ctx, dir, nil, args...)
+	out, err = gitRun(ctx, dir, nil, nil, args...)
 	return out, err
 }
 
 func gitInput(ctx context.Context, dir string, input []byte, args ...string) (out []byte, err error) {
+	out, err = gitRun(ctx, dir, nil, input, args...)
+	return out, err
+}
+
+// gitEnv is the environment every git call runs with: the process environment with every
+// GIT_* variable removed, then the variables the caller sets. The invoking environment belongs
+// to the author of the change, and git reads it before any configuration: GIT_DIR and
+// GIT_INDEX_FILE would redirect the repository, GIT_CONFIG_PARAMETERS would inject
+// configuration, GIT_AUTHOR_* and GIT_COMMITTER_* would name the identity. None of it is
+// passed through; what this package wants set, it sets itself.
+func gitEnv(extra []string) (env []string) {
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GIT_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, extra...)
+	return env
+}
+
+func gitRun(ctx context.Context, dir string, extraEnv []string, input []byte, args ...string) (out []byte, err error) {
 	cmd := exec.CommandContext(ctx, gitPath, args...)
 	cmd.Dir = dir
+	cmd.Env = gitEnv(extraEnv)
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
@@ -404,21 +435,30 @@ func Git(ctx context.Context, dir string, args ...string) (out []byte, err error
 // gitQuiet asks git a yes-or-no question answered by exit status: zero is yes, one is no, and
 // anything else is a failure that propagates rather than passing for an answer.
 func gitQuiet(ctx context.Context, dir string, args ...string) (yes bool, err error) {
+	_, yes, err = gitMaybe(ctx, dir, args...)
+	return yes, err
+}
+
+// gitMaybe runs a git command whose exit status 1 is an answer, not a failure: found reports
+// success, and out carries the output when found. Any other failure is an error.
+func gitMaybe(ctx context.Context, dir string, args ...string) (out []byte, found bool, err error) {
 	cmd := exec.CommandContext(ctx, gitPath, args...)
 	cmd.Dir = dir
+	cmd.Env = gitEnv(nil)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	runErr := cmd.Run()
+	var runErr error
+	out, runErr = cmd.Output()
 	if runErr == nil {
-		yes = true
-		return yes, err
+		found = true
+		return out, found, err
 	}
 	var exit *exec.ExitError
 	if errors.As(runErr, &exit) && exit.ExitCode() == 1 {
-		return yes, err
+		return out, found, err
 	}
 	err = fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), runErr, strings.TrimSpace(stderr.String()))
-	return yes, err
+	return out, found, err
 }
 
 // fileExists reports whether path exists; absence is an answer, any other failure an error.
@@ -529,6 +569,65 @@ func stagedPaths(ctx context.Context, root string) (files []string, deleted []st
 		}
 	}
 	return files, deleted, err
+}
+
+// ErrOperationInProgress is returned, wrapped, when the repository is in the middle of a merge,
+// rebase, cherry-pick, revert, or bisect. A commit built from plumbing records one parent and
+// clears no state, so a resolved merge would land as an ordinary commit with its second parent
+// lost and MERGE_HEAD left behind. Those operations are human work; the gate refuses to
+// commit in the middle of one.
+var ErrOperationInProgress = errors.New("a git operation is in progress")
+
+// sequencerStates are the files and directories git leaves in place while an operation that
+// records history is unfinished.
+//
+//nolint:gochecknoglobals // a fixed list of git's own state files
+var sequencerStates = []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"}
+
+// noOperationInProgress refuses a repository that holds any sequencer state.
+func noOperationInProgress(ctx context.Context, root string) (err error) {
+	for _, name := range sequencerStates {
+		var out []byte
+		out, err = git(ctx, root, "rev-parse", "--git-path", name)
+		if err != nil {
+			err = fmt.Errorf("failed to locate %s: %w", name, err)
+			return err
+		}
+		path := strings.TrimSpace(string(out))
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		var exists bool
+		exists, err = fileExists(path)
+		if err != nil {
+			return err
+		}
+		if exists {
+			err = fmt.Errorf("%w: %s exists; finish or abort it first, by hand", ErrOperationInProgress, name)
+			return err
+		}
+	}
+	return err
+}
+
+// noIntentToAdd refuses an index holding intent-to-add entries. Such an entry names a path the
+// author means to add without its content: the staged diff does not list it, so no rule sees
+// it, and write-tree leaves it out of the tree, so it would not land either. It is neither
+// in the change nor out of it, and the gate names that rather than guessing. Against the
+// index, the work tree shows an intent-to-add entry as an addition, which nothing else can be.
+func noIntentToAdd(ctx context.Context, root string) (err error) {
+	var out []byte
+	out, err = git(ctx, root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z")
+	if err != nil {
+		err = fmt.Errorf("failed to look for intent-to-add entries: %w", err)
+		return err
+	}
+	paths := splitNul(out)
+	if len(paths) > 0 {
+		err = fmt.Errorf("%w: %s is intent-to-add; stage its content, or remove it from the index", ErrUnjudgeableState, strings.Join(paths, ", "))
+		return err
+	}
+	return err
 }
 
 // WorkTreeDrift lists the paths where the work tree disagrees with the index: tracked files

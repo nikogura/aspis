@@ -65,6 +65,25 @@ type CommitPolicy struct {
 	// repository's own git configuration is writable by the author of a change, so a signing
 	// requirement that matters lives here, in the root-owned system configuration.
 	RequireSigning bool `yaml:"require_signing"`
+	// Identity, when set, is the author, committer, and sign-off of every commit the proctor
+	// records, regardless of what any git configuration says. Unset, the identity comes from
+	// git's system and global configuration; the repository's own is never consulted.
+	Identity Identity `yaml:"identity"`
+}
+
+// Identity is a name and address a commit is recorded under. Both fields are set, or neither.
+type Identity struct {
+	Name  string `yaml:"name"`
+	Email string `yaml:"email"`
+}
+
+// validate refuses an identity with only one half.
+func (id Identity) validate() (err error) {
+	if (id.Name == "") != (id.Email == "") {
+		err = fmt.Errorf("%w: commit.identity sets both name and email, or neither", ErrInvalidPolicy)
+		return err
+	}
+	return err
 }
 
 // DefaultTruststore is where the trusted keys live on a machine the proctor is installed on.
@@ -118,6 +137,11 @@ func LoadConfig(path string) (cfg Config, err error) {
 	}
 	cfg.Verify = cfg.Verify.merge(read.Verify)
 	cfg.Commit = read.Commit
+	err = cfg.Commit.Identity.validate()
+	if err != nil {
+		err = fmt.Errorf("%s: %w", path, err)
+		return cfg, err
+	}
 	if read.Tools.Git != "" {
 		cfg.Tools.Git = read.Tools.Git
 	}

@@ -88,7 +88,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	var set aspis.RuleSet
 	set, err = aspis.ParseRulesIn(rules, filepath.Dir(installedRules))
 	if err != nil {
-		err = fmt.Errorf("failed to parse the installed rules %s: %w", installedRules, err)
+		err = rulesLoadError(installedRules, err)
 		return err
 	}
 	err = trustRuleFiles(set, chg)
@@ -112,13 +112,15 @@ func runCommit(cmd *cobra.Command) (err error) {
 		err = fmt.Errorf("%w: %d finding(s); nothing committed", ErrFindings, len(v.report.Findings))
 		return err
 	}
-	opts := repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning, GPG: cfg.Tools.GPG}
-	var sign bool
-	sign, err = v.change.WillSign(cmd.Context(), opts)
+	opts := repo.CommitOptions{
+		RequireSigning: cfg.Commit.RequireSigning,
+		GPG:            cfg.Tools.GPG,
+		Identity:       repo.Identity{Name: cfg.Commit.Identity.Name, Email: cfg.Commit.Identity.Email},
+	}
+	err = previewCommit(cmd.Context(), out, v.change, opts)
 	if err != nil {
 		return err
 	}
-	writeCommitPreview(out, v.change, sign)
 	var hash string
 	hash, err = v.change.Commit(cmd.Context(), opts)
 	if err != nil {
@@ -227,14 +229,37 @@ func init() {
 	rootCmd.AddCommand(commitCmd)
 }
 
-// writeCommitPreview names what is about to be committed before git acts. When a signature
-// will be made it says so, because a signing prompt shows the key, not the commit, and this
-// puts the commit on the screen a moment earlier so the human knows which change their PIN is
-// for. An unsigned commit says that instead, so the audit output never claims a signature that
-// did not happen.
-func writeCommitPreview(out io.Writer, chg repo.Change, sign bool) {
+// previewCommit resolves the two decisions the human should see before git acts, whether the
+// commit is signed and as whom it is recorded, and prints the preview.
+func previewCommit(ctx context.Context, out io.Writer, chg repo.Change, opts repo.CommitOptions) (err error) {
+	var sign bool
+	sign, err = chg.WillSign(ctx, opts)
+	if err != nil {
+		return err
+	}
+	var id repo.Identity
+	var pinned bool
+	id, pinned, err = chg.Identity(ctx, opts)
+	if err != nil {
+		return err
+	}
+	writeCommitPreview(out, chg, id, pinned, sign)
+	return err
+}
+
+// writeCommitPreview names what is about to be committed, and as whom, before git acts. When
+// a signature will be made it says so, because a signing prompt shows the key, not the commit,
+// and this puts the commit on the screen a moment earlier so the human knows which change
+// their PIN is for. An unsigned commit says that instead, so the audit output never claims a
+// signature that did not happen.
+func writeCommitPreview(out io.Writer, chg repo.Change, id repo.Identity, pinned bool, sign bool) {
 	subject, _, _ := strings.Cut(chg.Message, "\n")
 	fmt.Fprintf(out, "aspis: committing %q\n", strings.TrimSpace(subject))
+	source := "from the global git configuration"
+	if pinned {
+		source = "pinned by the system configuration"
+	}
+	fmt.Fprintf(out, "aspis: as %s, %s\n", id, source)
 	const shown = 8
 	paths := chg.Paths()
 	for i, f := range paths {

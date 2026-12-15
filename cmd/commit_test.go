@@ -122,6 +122,7 @@ func trustProctor(t *testing.T) {
 	trustCheck = func(_ context.Context, _ io.Writer) (rules []byte, cfg verify.Config, err error) {
 		rules, err = os.ReadFile(installedRules) //nolint:gosec // test fixture
 		cfg.Tools = verify.DefaultTools()
+		cfg.Commit.Identity = verify.Identity{Name: "Aspis Test", Email: "aspis@example.com"}
 		return rules, cfg, err
 	}
 	installedRules = shippedRules(t)
