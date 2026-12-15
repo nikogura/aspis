@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nikogura/aspis/pkg/aspis"
+	"github.com/nikogura/aspis/pkg/checks"
 	"github.com/nikogura/aspis/pkg/repo"
 	"github.com/nikogura/aspis/pkg/verify"
 )
@@ -167,6 +168,7 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 		return rules, cfg, err
 	}
 	repo.SetGitPath(cfg.Tools.Git)
+	checks.SetGHPath(cfg.Tools.GH)
 	// The repository under judgement, when there is one. verify runs from anywhere, so a
 	// working directory outside any repository is simply the place the gate is being proven.
 	var root string
@@ -182,7 +184,7 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 	if cfg.Commit.RequireSigning {
 		must = append(must, cfg.Tools.GPG)
 	}
-	err = trustAll(must, []string{installedConfig, policy.Truststore}, root, uid)
+	err = trustAll(must, []string{installedConfig, policy.Truststore, cfg.Tools.GH}, root, uid)
 	if err != nil {
 		return rules, cfg, err
 	}
@@ -279,7 +281,7 @@ func writeCommitPreview(out io.Writer, chg repo.Change, id repo.Identity, pinned
 		fmt.Fprintln(out, "aspis: signing as the git identity; the key prompt that follows is for this commit")
 		return
 	}
-	fmt.Fprintln(out, "aspis: committing unsigned; neither the system configuration nor the repository asks for a signature")
+	fmt.Fprintln(out, "aspis: committing unsigned; no trusted configuration requires a signature and the repository has not asked for one")
 }
 
 // trustRuleFiles holds every file a rule in force reads to the same ownership test as the rule

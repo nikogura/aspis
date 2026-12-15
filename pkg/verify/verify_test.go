@@ -119,6 +119,20 @@ func TestVerifyAllLegsPass(t *testing.T) {
 	}
 }
 
+// TestAttestationBindsOnDigestNotName: install renames every artifact it places, so an
+// attestation made for the release name verifies the installed copy by its digest alone.
+func TestAttestationBindsOnDigestNotName(t *testing.T) {
+	t.Parallel()
+
+	artifact, policy, trusted := fixture(t)
+	write(t, artifact+AttestationSuffix, attestation("aspis-linux-amd64", digest("binary bytes\n")))
+	trusted.sign(t, artifact+AttestationSuffix)
+	rep, err := Verify(artifact, policy)
+	if err != nil || !rep.Attestation.OK {
+		t.Fatalf("expected the renamed artifact's attestation to verify by digest, got %+v %v", rep.Attestation, err)
+	}
+}
+
 func TestVerifyRefusesBrokenSidecars(t *testing.T) {
 	t.Parallel()
 
@@ -149,11 +163,6 @@ func TestVerifyRefusesBrokenSidecars(t *testing.T) {
 			write(t, a+AttestationSuffix, attestation("tool", digest("other")))
 			trusted.sign(t, a+AttestationSuffix)
 		}, "bound to sha256"},
-		{"attestation for another name", func(t *testing.T, a string, trusted signer) {
-			t.Helper()
-			write(t, a+AttestationSuffix, attestation("other", digest("binary bytes\n")))
-			trusted.sign(t, a+AttestationSuffix)
-		}, "subject is"},
 		{"attestation unsigned", func(t *testing.T, a string, _ signer) {
 			t.Helper()
 			err := os.Remove(a + AttestationSuffix + SignatureSuffix)
@@ -275,6 +284,12 @@ func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
 	_, err = LoadConfig(cfg)
 	if !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("expected a relative keyring path to be refused, got %v", err)
+	}
+
+	write(t, cfg, "tools:\n  gh: gh\n")
+	_, err = LoadConfig(cfg)
+	if !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("expected a relative gh path to be refused, got %v", err)
 	}
 }
 

@@ -51,6 +51,9 @@ type Config struct {
 type Tools struct {
 	Git string `yaml:"git"`
 	GPG string `yaml:"gpg"`
+	// GH reads CI status for the ci-status check. Optional on the host; a missing binary makes
+	// CI unreadable, which that check reports.
+	GH string `yaml:"gh"`
 	// GNUPGHome is the keyring directory signatures are made from, by absolute path. Empty
 	// means .gnupg under the invoking user's home directory as the password database records
 	// it; the GNUPGHOME and HOME variables of the invoking environment are never consulted.
@@ -59,7 +62,7 @@ type Tools struct {
 
 // DefaultTools are where the programs live on the systems this tool is installed on.
 func DefaultTools() (t Tools) {
-	t = Tools{Git: "/usr/bin/git", GPG: "/usr/bin/gpg"}
+	t = Tools{Git: "/usr/bin/git", GPG: "/usr/bin/gpg", GH: "/usr/bin/gh"}
 	return t
 }
 
@@ -154,9 +157,12 @@ func LoadConfig(path string) (cfg Config, err error) {
 	if read.Tools.GPG != "" {
 		cfg.Tools.GPG = read.Tools.GPG
 	}
+	if read.Tools.GH != "" {
+		cfg.Tools.GH = read.Tools.GH
+	}
 	cfg.Tools.GNUPGHome = read.Tools.GNUPGHome
-	if !filepath.IsAbs(cfg.Tools.Git) || !filepath.IsAbs(cfg.Tools.GPG) {
-		err = fmt.Errorf("%w: tools.git and tools.gpg are absolute paths", ErrInvalidPolicy)
+	if !filepath.IsAbs(cfg.Tools.Git) || !filepath.IsAbs(cfg.Tools.GPG) || !filepath.IsAbs(cfg.Tools.GH) {
+		err = fmt.Errorf("%w: tools.git, tools.gpg, and tools.gh are absolute paths", ErrInvalidPolicy)
 		return cfg, err
 	}
 	if cfg.Tools.GNUPGHome != "" && !filepath.IsAbs(cfg.Tools.GNUPGHome) {

@@ -137,7 +137,9 @@ which is human-only. Never widen the rule's scope to skip test files: that is wh
 
 Before `commit` records anything, the binary and the installed rule set are verified the way
 [dbt](https://github.com/nikogura/dbt) verifies the tools it fetches: by checksum, by detached PGP signature
-against a truststore, and by a signed in-toto attestation bound to the artifact's sha256. Each leg looks for
+against a truststore, and by a signed in-toto attestation bound to the artifact's sha256 and to nothing
+else: install renames what it places, the release binary to `aspis` and a house rule set to `rules.yaml`,
+and the digest identifies the bytes whatever they are called. Each leg looks for
 a sidecar beside the artifact (`.sha256`, `.asc`, `.att.json` with its own `.asc`), and each is switchable in
 `/etc/aspis/config.yaml`:
 
@@ -167,9 +169,10 @@ agent runs as, and every piece of the gate sits on the far side of it:
 - **The rule set** is root-owned at `/etc/aspis/rules.yaml`. `commit` reads only that set: no flag and no
   environment variable redirects it, since a path the author chooses is a path the author can write. The
   configuration and truststore are held to the same ownership test.
-- **The gate's own configuration** is human-only (INV-009). A change touching `.aspis.yaml`, `.aspis/`, or
-  `rules/*.yaml` is refused by `aspis commit` and lands only by a human running git directly. A change to
-  the standard is not a change under it. The gate reads those files from HEAD, the last version a
+- **The gate's own configuration** is human-only (INV-009). A change touching `.aspis.yaml` or `.aspis/`
+  is refused by `aspis commit` and lands only by a human running git directly; the house set extends the
+  rule to `rules/*.yaml`, the rule sources of this repository. A change to the standard is not a change
+  under it. The gate reads those files from HEAD, the last version a
   human committed, never from the work tree: a work tree that disagrees with HEAD is refused outright, so an
   unstaged exceptions file waives nothing.
 - **The judgement window is closed.** The index is hashed when the change is loaded and hashed again before
@@ -189,13 +192,16 @@ agent runs as, and every piece of the gate sits on the far side of it:
   and is held to the same ownership test as the rules before any rule reads it. It is never committed, and
   the `public` gate only works against the installed copy: a development run with `--rules rules/nikogura.yaml`
   would look for `rules/forbidden-terms.txt` inside the repository, which `.gitignore` keeps out of the tree.
-- **The programs are pinned.** Git and gpg run by absolute path from `/etc/aspis/config.yaml`, never by a
-  name looked up on `PATH`, and both pass the ownership test. The ownership test walks every directory above
+- **The programs are pinned.** Git, gpg, and gh run by absolute path from `/etc/aspis/config.yaml`, never by
+  a name looked up on `PATH`, and each passes the ownership test; a shimmed gh would otherwise forge the
+  green CI notes the human reads before approving. The ownership test walks every directory above
   a file as well, since a file nobody can write can still be renamed aside if its directory is writable. The commit itself is built from plumbing:
   `commit-tree` on the judged tree and `update-ref` against the HEAD recorded at judgement, which is atomic,
   runs no hook, and never consults the index at the moment of commit. The commit object is read back and
   compared to the judged tree and message before the ref moves, so a mismatch refuses with nothing
-  published. With `commit.require_signing` on, signing is forced
+  published. The signing decision is read from the trusted scopes first, and the repository's own
+  configuration may ask for a signature but may not refuse one, since that configuration is the author's
+  to write. With `commit.require_signing` on, signing is forced
   regardless of the repository's own git configuration, which the author can write. The signing decision is
   binding in both directions: when a signature is made, the format is forced to OpenPGP and the program to the
   pinned gpg, so `gpg.format` and any program the repository names play no part; when none is made, git is told
@@ -233,9 +239,12 @@ agent runs as, and every piece of the gate sits on the far side of it:
   build input a repository relies on; the refusal is the honest form.
 - **The configuration is tested before it is read.** Nothing in `/etc/aspis/config.yaml` is believed, and no
   program it names runs, until the file itself has passed the ownership test.
-- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies every git verb that records or publishes
-  history, porcelain and plumbing alike: `commit`, `push`, `commit-tree`, `update-ref`, `fast-import`,
-  `send-pack`, `merge`, `rebase`, `cherry-pick`, `revert`, `am`, and `pull`. It allows `commit` only as
+- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies every git verb that records, publishes, or
+  moves history, porcelain and plumbing alike: `commit`, `push`, `commit-tree`, `update-ref`, `hash-object`,
+  `mktag`, `fast-import`, `send-pack`, `merge`, `rebase`, `cherry-pick`, `revert`, `am`, `pull`, `reset`,
+  `symbolic-ref`, `replace`, `filter-branch`, `tag`, and `notes`; `branch`, `checkout`, and `switch` with a
+  flag that creates, moves, deletes, or forces; `config` with a value; and inline configuration, where an
+  alias could stand in for any of them. Input it cannot parse is refused, not waved through. It allows `commit` only as
   `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a binary in a writable tree,
   not from source. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
   `settings` file that names it; managed settings override `~/.claude`, which the agent can write. The

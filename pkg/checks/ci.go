@@ -76,8 +76,20 @@ func (ciStatus) Run(ctx context.Context, _ aspis.Rule, chg *repo.Change) (findin
 	return findings, err
 }
 
+// ghPath is the gh binary CI status is read with. Like git, it is pinned by absolute path from
+// the system configuration rather than found on PATH, which the author of the change shapes; a
+// shimmed gh would forge the green notes the human reads before approving.
+//
+//nolint:gochecknoglobals // one process-wide path, pinned once from the system configuration
+var ghPath = "/usr/bin/gh"
+
+// SetGHPath names the gh binary CI status is read with.
+func SetGHPath(path string) {
+	ghPath = path
+}
+
 func runGH(ctx context.Context, dir string, args ...string) (out []byte, err error) {
-	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd := exec.CommandContext(ctx, ghPath, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

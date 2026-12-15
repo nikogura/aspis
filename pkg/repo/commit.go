@@ -237,27 +237,44 @@ func signingArgs(opts CommitOptions, sign bool) (args []string) {
 	return args
 }
 
-// WillSign reports whether the commit will be signed: always when required, otherwise when the
-// repository's configuration asks for it. An unset variable is a no; any other failure to
-// read it is an error, never a silent no, since the decision is then enforced in both
-// directions and a wrong no would let the repository sign with a program nobody tested.
+// WillSign reports whether the commit will be signed: always when required, otherwise when a
+// trusted scope of git's configuration asks for it, otherwise when the repository's own
+// configuration asks for it. The repository may ask for a signature; it may not refuse one,
+// since its configuration is the author's to write and a signature is what the human's
+// identity on the commit rests on. An unset variable is a no; any other failure to read it is
+// an error, never a silent no, since the decision is then enforced in both directions and a
+// wrong no would let the repository sign with a program nobody tested.
 func (c *Change) WillSign(ctx context.Context, opts CommitOptions) (sign bool, err error) {
 	if opts.RequireSigning {
 		sign = true
 		return sign, err
 	}
-	var set bool
-	set, err = gitQuiet(ctx, c.Root, "config", "--bool", "--get", "commit.gpgsign")
-	if err != nil || !set {
-		return sign, err
-	}
-	var out []byte
-	out, err = git(ctx, c.Root, "config", "--bool", "--get", "commit.gpgsign")
+	var trusted string
+	trusted, err = trustedConfig(ctx, c.Root, "commit.gpgsign", "--bool")
 	if err != nil {
 		err = fmt.Errorf("cannot decide whether to sign: %w", err)
 		return sign, err
 	}
-	sign = strings.TrimSpace(string(out)) == "true"
+	if trusted == "true" {
+		sign = true
+		return sign, err
+	}
+	var out []byte
+	var set bool
+	out, set, err = gitMaybe(ctx, c.Root, "config", "--bool", "--get-all", "commit.gpgsign")
+	if err != nil {
+		err = fmt.Errorf("cannot decide whether to sign: %w", err)
+		return sign, err
+	}
+	if !set {
+		return sign, err
+	}
+	for _, v := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if v == "true" {
+			sign = true
+			return sign, err
+		}
+	}
 	return sign, err
 }
 
@@ -290,11 +307,14 @@ func (c *Change) Identity(ctx context.Context, opts CommitOptions) (id Identity,
 
 // trustedConfig reads one key from the scopes above the repository, the last value set in any
 // of them, and ignores the repository's own and any scope below it. The global scope is read
-// from the file this package pins, which outside tests is no file at all.
-func trustedConfig(ctx context.Context, root string, key string) (value string, err error) {
+// from the file this package pins, which outside tests is no file at all. flags, such as
+// --bool, are passed to git config ahead of the key.
+func trustedConfig(ctx context.Context, root string, key string, flags ...string) (value string, err error) {
+	args := append([]string{"config", "--show-scope"}, flags...)
+	args = append(args, "--get-all", key)
 	var out []byte
 	var found bool
-	out, found, err = gitMaybe(ctx, root, "config", "--show-scope", "--get-all", key)
+	out, found, err = gitMaybe(ctx, root, args...)
 	if err != nil {
 		err = fmt.Errorf("failed to read %s: %w", key, err)
 		return value, err

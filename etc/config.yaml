@@ -52,4 +52,5 @@ commit:
 tools:
   git: /usr/bin/git
   gpg: /usr/bin/gpg
+  gh: /usr/bin/gh
   # gnupg_home: /home/nik/.gnupg

@@ -34,7 +34,15 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 		if err != nil {
 			return findings, err
 		}
+		// Binary content is not scanned, and the reader is told so: one NUL byte at the top of
+		// a file would otherwise take it out of every pattern rule without a word.
 		if isBinary(data) {
+			findings = append(findings, Finding{
+				Path:         path,
+				Message:      "binary content was not scanned for forbidden patterns",
+				Reproduction: fmt.Sprintf("head -c 8000 %s | tr -cd '\\000' | wc -c", path),
+				Note:         true,
+			})
 			continue
 		}
 		var found []Finding
@@ -190,7 +198,9 @@ func (pairedChange) Run(_ context.Context, rule aspis.Rule, chg *repo.Change) (f
 	if len(selected) == 0 {
 		return findings, err
 	}
-	for _, f := range chg.Files {
+	// A deletion is a change to the paired path too: removing an obsolete test beside the code
+	// it covered is the pair, not the absence of one.
+	for _, f := range chg.Paths() {
 		for _, glob := range rule.Check.Requires {
 			if repo.PathMatches(glob, f) {
 				return findings, err
@@ -255,13 +265,27 @@ func (markdownHeadings) Run(ctx context.Context, rule aspis.Rule, chg *repo.Chan
 	return findings, err
 }
 
+// headingFindings reports ATX headings that are not in Title Case. Fenced code is skipped, with
+// the fence tracked as CommonMark defines it: a run of three or more backticks or tildes opens
+// it, and only a run of the same character at least as long, alone on its line, closes it, so
+// a fence of the other character or a shorter run inside does not end it early. Indented code
+// is skipped as well. A heading begins at column one; an indented # is a comment in code.
 func headingFindings(path string, content string) (findings []Finding) {
-	inFence := false
+	fence := ""
 	for i, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			inFence = !inFence
+		trimmed := strings.TrimSpace(line)
+		if fence == "" {
+			if opened := fenceMarker(trimmed); opened != "" {
+				fence = opened
+				continue
+			}
+		} else {
+			if closes := fenceMarker(trimmed); closes != "" && closes[0] == fence[0] && len(closes) >= len(fence) && trimmed == closes {
+				fence = ""
+			}
+			continue
 		}
-		if inFence || !strings.HasPrefix(line, "#") {
+		if !strings.HasPrefix(line, "#") {
 			continue
 		}
 		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
@@ -276,6 +300,23 @@ func headingFindings(path string, content string) (findings []Finding) {
 		}
 	}
 	return findings
+}
+
+// fenceMarker returns the leading run of three or more backticks or tildes on a trimmed line,
+// or an empty string when the line does not begin a fence.
+func fenceMarker(trimmed string) (marker string) {
+	if trimmed == "" || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return marker
+	}
+	run := 0
+	for run < len(trimmed) && trimmed[run] == trimmed[0] {
+		run++
+	}
+	if run < 3 {
+		return marker
+	}
+	marker = trimmed[:run]
+	return marker
 }
 
 // firstLowercasePrincipalWord returns the first word that should be capitalised and is not.

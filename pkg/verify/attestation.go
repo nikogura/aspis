@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // StatementTypeV1 is the in-toto statement type accepted. Earlier versions are refused.
@@ -54,13 +53,16 @@ func checkAttestation(truststore string, artifact string, sha string, attestatio
 		err = fmt.Errorf("attestation is not an in-toto statement: %w", err)
 		return err
 	}
-	err = stmt.Bind(filepath.Base(artifact), sha)
+	err = stmt.Bind(sha)
 	return err
 }
 
 // Bind checks that the statement is the accepted type and predicate, names exactly one
-// subject, and that the subject is name at sha256 sha.
-func (s Statement) Bind(name string, sha string) (err error) {
+// subject, and that the subject's sha256 is sha. The subject's name is not compared: the
+// digest already identifies the bytes, and install renames every artifact it places, the
+// release binary to aspis and a house rule set to rules.yaml, so a name check would refuse
+// exactly the attestations an operator went to the trouble of making.
+func (s Statement) Bind(sha string) (err error) {
 	if s.Type != StatementTypeV1 {
 		err = fmt.Errorf("attestation type %q, want %s", s.Type, StatementTypeV1)
 		return err
@@ -74,10 +76,6 @@ func (s Statement) Bind(name string, sha string) (err error) {
 		return err
 	}
 	subject := s.Subject[0]
-	if subject.Name != name {
-		err = fmt.Errorf("attestation subject is %q, want %q", subject.Name, name)
-		return err
-	}
 	digest := subject.Digest["sha256"]
 	if digest == "" {
 		err = errors.New("attestation subject carries no sha256 digest")

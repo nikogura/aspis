@@ -197,3 +197,40 @@ func setLocalIdentity(t *testing.T, root string, name string, email string) {
 		t.Fatal(err)
 	}
 }
+
+// TestWillSignLetsTheRepositoryAskButNotRefuse: a trusted scope that requires a signature is
+// not overridden by the repository's own commit.gpgsign=false, while a repository that asks
+// for a signature on its own gets one.
+func TestWillSignLetsTheRepositoryAskButNotRefuse(t *testing.T) {
+	ctx := context.Background()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
+	sign, err := c.WillSign(ctx, CommitOptions{})
+	if err != nil || sign {
+		t.Fatalf("expected no signature when only the repository says false, got sign=%v err=%v", sign, err)
+	}
+
+	trusted := filepath.Join(t.TempDir(), "trusted.gitconfig")
+	err = os.WriteFile(trusted, []byte("[commit]\n\tgpgsign = true\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := globalGitConfig
+	globalGitConfig = trusted
+	t.Cleanup(func() { globalGitConfig = previous })
+	sign, err = c.WillSign(ctx, CommitOptions{})
+	if err != nil || !sign {
+		t.Fatalf("expected the trusted scope to win over the repository's false, got sign=%v err=%v", sign, err)
+	}
+
+	globalGitConfig = previous
+	_, err = git(ctx, root, "config", "commit.gpgsign", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign, err = c.WillSign(ctx, CommitOptions{})
+	if err != nil || !sign {
+		t.Fatalf("expected a repository that asks for a signature to get one, got sign=%v err=%v", sign, err)
+	}
+}

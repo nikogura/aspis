@@ -200,4 +200,5 @@ func adviseWithInstalledTools(errOut io.Writer) {
 		return
 	}
 	repo.SetGitPath(cfg.Tools.Git)
+	checks.SetGHPath(cfg.Tools.GH)
 }

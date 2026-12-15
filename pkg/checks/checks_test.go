@@ -486,3 +486,79 @@ func TestRepoChecksRefuseAWorkTreeThatDiffersFromTheIndex(t *testing.T) {
 		t.Fatalf("expected the drift to be refused before the oracle ran, got %+v", rep.Findings)
 	}
 }
+
+// TestRegexForbidNotesUnscannedBinaryContent: a NUL byte takes a file out of the pattern scan,
+// and the reader is told so with a note rather than left to assume it was scanned.
+func TestRegexForbidNotesUnscannedBinaryContent(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AcmeCorp`}}, aspis.Scope{Paths: []string{"**"}})
+	rep := run(t, rule, map[string]string{"blob.txt": "\x00AcmeCorp\n", "clean.txt": "clean\n"}, "")
+	if len(rep.Findings) != 0 {
+		t.Fatalf("expected binary content not to be scanned, got %+v", rep.Findings)
+	}
+	if len(rep.Notes) != 1 || rep.Notes[0].Path != "blob.txt" || !strings.Contains(rep.Notes[0].Message, "not scanned") {
+		t.Fatalf("expected one note naming the unscanned file, got %+v", rep.Notes)
+	}
+}
+
+// TestPairedChangeCreditsADeletion: removing an obsolete test beside a change to its code is the
+// paired change, not the absence of one.
+func TestPairedChangeCreditsADeletion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	rule := mechanical("T", aspis.Check{Type: "paired-change", Requires: []string{"**/*_test.go"}},
+		aspis.Scope{Paths: []string{"**/*.go"}, Exclude: []string{"**/*_test.go"}})
+	root := repo.StageFiles(t, map[string]string{"a.go": "package a\n", "a_test.go": "package a\n"})
+	_, err := repo.Git(ctx, root, "commit", "-q", "-m", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.WriteUnstaged(t, root, "a.go", "package a\n\nvar changed = true\n")
+	_, err = repo.Git(ctx, root, "add", "a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.Git(ctx, root, "rm", "-q", "a_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chg := repo.MustLoad(t, root, "")
+	rep, err := DefaultRegistry().Run(ctx, aspis.RuleSet{Version: 1, Rules: []aspis.Rule{rule}}, &chg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 0 {
+		t.Fatalf("expected the deleted test to count as the paired change, got %+v", rep.Findings)
+	}
+}
+
+// TestMarkdownHeadingsTrackFencesAsCommonMarkDoes: tilde fences, a backtick fence inside a tilde
+// fence, a longer closing run, and indented code are all skipped; a heading after them is seen.
+func TestMarkdownHeadingsTrackFencesAsCommonMarkDoes(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("M", aspis.Check{Type: "markdown-headings-title-case"}, aspis.Scope{Paths: []string{"**/*.md"}})
+	content := strings.Join([]string{
+		"# Good Title",
+		"~~~sh",
+		"# not a heading in a tilde fence",
+		"```",
+		"# still inside: a backtick run does not close a tilde fence",
+		"~~~",
+		"````go",
+		"# inside a four-backtick fence",
+		"```",
+		"# still inside: a shorter run does not close it",
+		"````",
+		"    # indented code is not a heading",
+		"\t# nor is tab-indented code",
+		"## bad heading after the fences",
+		"",
+	}, "\n")
+	rep := run(t, rule, map[string]string{"doc.md": content}, "")
+	if len(rep.Findings) != 1 || rep.Findings[0].Line != 14 {
+		t.Fatalf("expected exactly one finding on line 14, got %+v", rep.Findings)
+	}
+}
