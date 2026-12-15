@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -72,19 +73,18 @@ func runCommit(cmd *cobra.Command) (err error) {
 		err = ErrNoMessage
 		return err
 	}
+	out := cmd.OutOrStdout()
+	var rules []byte
+	var cfg verify.Config
+	rules, cfg, err = trustCheck(cmd.Context(), out)
+	if err != nil {
+		return err
+	}
 	var chg repo.Change
 	chg, err = loadChange(cmd, commitMessageFile)
 	if err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
-	var rules []byte
-	var cfg verify.Config
-	rules, cfg, err = trustCheck(out, chg.Root)
-	if err != nil {
-		return err
-	}
-	repo.SetGitPath(cfg.Tools.Git)
 	var set aspis.RuleSet
 	set, err = aspis.ParseRulesIn(rules, filepath.Dir(installedRules))
 	if err != nil {
@@ -122,11 +122,15 @@ func runCommit(cmd *cobra.Command) (err error) {
 	return err
 }
 
-// establishTrust is the default trustCheck. Every file the gate depends on is checked for
-// ownership, then the binary and the rule set are verified under the installed policy. The
-// rule set is read once; the bytes verified are the bytes returned. The configuration and
-// truststore are checked only when present, since both are optional.
-func establishTrust(out io.Writer, root string) (rules []byte, cfg verify.Config, err error) {
+// establishTrust is the default trustCheck, and it runs before any git command does. The
+// system configuration is read first, since nothing else can be trusted until the programs are
+// named; the git binary passes the ownership test and is pinned before it locates the
+// repository; then every file the gate depends on is held to the test and the binary and the
+// rule set are verified under the installed policy. The rule set is read once; the bytes
+// verified are the bytes returned. The gpg program is tested only when signing is required;
+// otherwise it is tested at the moment a signature is made, so a host without gpg still
+// commits unsigned changes. The configuration and truststore are tested only when present.
+func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verify.Config, err error) {
 	var exe string
 	exe, err = os.Executable()
 	if err != nil {
@@ -139,7 +143,21 @@ func establishTrust(out io.Writer, root string) (rules []byte, cfg verify.Config
 	}
 	policy := cfg.Verify
 	uid := os.Getuid()
-	for _, path := range []string{exe, installedRules, cfg.Tools.Git, cfg.Tools.GPG} {
+	err = repo.TrustedFile(cfg.Tools.Git, uid)
+	if err != nil {
+		return rules, cfg, err
+	}
+	repo.SetGitPath(cfg.Tools.Git)
+	var root string
+	root, err = repo.TopLevel(ctx, ".")
+	if err != nil {
+		return rules, cfg, err
+	}
+	must := []string{exe, installedRules, cfg.Tools.Git}
+	if cfg.Commit.RequireSigning {
+		must = append(must, cfg.Tools.GPG)
+	}
+	for _, path := range must {
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
 			return rules, cfg, err

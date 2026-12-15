@@ -77,22 +77,18 @@ type Change struct {
 // ErrNotRepository is returned, wrapped, when root is not inside a git work tree.
 var ErrNotRepository = errors.New("not a git repository")
 
-// GitPath is the git binary every operation runs. It is an absolute path, never a name looked
-// up on PATH, which the author of a change controls: a shim named git earlier on PATH could
-// answer every question this package asks. The installed system configuration sets it and the
-// gate holds it to the same ownership test as the rules.
+// gitPath is the git binary every operation runs. Advice may use whatever git PATH finds; a
+// commit may not, since PATH belongs to the author of the change and a shim named git could
+// answer every question this package asks. The commit path pins it from the installed system
+// configuration, by absolute path, after that path has passed the ownership test.
 //
-//nolint:gochecknoglobals // one process-wide trusted path, set once from the system configuration
-var gitPath = DefaultGitPath
+//nolint:gochecknoglobals // one process-wide path, pinned once from the system configuration
+var gitPath = "git"
 
-// SetGitPath names the git binary every later operation runs. It is set once, from the
-// installed system configuration, after that path has passed the ownership test.
+// SetGitPath names the git binary every later operation runs.
 func SetGitPath(path string) {
 	gitPath = path
 }
-
-// DefaultGitPath is where git lives on the systems this tool is installed on.
-const DefaultGitPath = "/usr/bin/git"
 
 // ErrGateConfigDrift is returned, wrapped, when the gate's configuration in the work tree
 // differs from the last committed version. The gate reads its configuration from HEAD, the
@@ -457,4 +453,10 @@ func decodeStrict(data []byte, target any) (err error) {
 		err = nil
 	}
 	return err
+}
+
+// TopLevel returns the root of the work tree containing dir.
+func TopLevel(ctx context.Context, dir string) (root string, err error) {
+	root, err = topLevel(ctx, dir)
+	return root, err
 }

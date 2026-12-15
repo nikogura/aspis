@@ -68,9 +68,8 @@ install:
 	test -z "$(TERMS)" || install -m 0644 $(TERMS) $(ETC)/forbidden-terms.txt
 	for s in $(SIDECARS); do \
 		rm -f $(PREFIX)/bin/aspis$$s $(ETC)/rules.yaml$$s; \
-		test -f $(BIN)/aspis$$s && install -m 0644 $(BIN)/aspis$$s $(PREFIX)/bin/aspis$$s; \
-		test -f $(RULES)$$s && install -m 0644 $(RULES)$$s $(ETC)/rules.yaml$$s; \
-		true; \
+		if test -f $(BIN)/aspis$$s; then install -m 0644 $(BIN)/aspis$$s $(PREFIX)/bin/aspis$$s || exit 1; fi; \
+		if test -f $(RULES)$$s; then install -m 0644 $(RULES)$$s $(ETC)/rules.yaml$$s || exit 1; fi; \
 	done
 
 # Write the checksum sidecars for the binary and the chosen rule set. Signing is the operator's

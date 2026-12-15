@@ -19,8 +19,8 @@ var ErrUntrustedProctor = errors.New("untrusted proctor")
 // TrustedPath reports whether the file at path, which the gate depends on, may be trusted to
 // judge a change rooted at root on behalf of the user uid. The file must not live inside the
 // repository under judgement, must not be owned by the invoking user, and must not be writable
-// by group or others. This holds for the binary, the rule set, the system configuration, and
-// the truststore alike: a proctor the examinee can rebuild is no proctor.
+// by group or others. This holds for the binary, the rule set, the system configuration, the
+// truststore, and the programs alike: a proctor the examinee can rebuild is no proctor.
 func TrustedPath(path string, root string, uid int) (err error) {
 	var resolved string
 	resolved, err = filepath.EvalSymlinks(path)
@@ -38,6 +38,25 @@ func TrustedPath(path string, root string, uid int) (err error) {
 		err = fmt.Errorf("%w: %s is inside the repository under judgement", ErrUntrustedProctor, resolved)
 		return err
 	}
+	err = trustedFile(resolved, uid)
+	return err
+}
+
+// TrustedFile is TrustedPath without a repository: the ownership and mode test alone, for a
+// program that must be trusted before the repository it will read can be located.
+func TrustedFile(path string, uid int) (err error) {
+	var resolved string
+	resolved, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		err = fmt.Errorf("%w: cannot resolve %s: %w", ErrUntrustedProctor, path, err)
+		return err
+	}
+	err = trustedFile(resolved, uid)
+	return err
+}
+
+// trustedFile is the ownership and mode test on one resolved path.
+func trustedFile(resolved string, uid int) (err error) {
 	var info os.FileInfo
 	info, err = os.Stat(resolved)
 	if err != nil {

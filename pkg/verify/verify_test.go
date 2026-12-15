@@ -276,3 +276,14 @@ func TestLoadConfigIsStrictAndPinsTools(t *testing.T) {
 		t.Fatalf("expected default tools, got %+v %v", c.Tools, err)
 	}
 }
+
+func TestLoadConfigTreatsAnEmptyFileAsDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	write(t, cfg, "# comments only\n")
+	c, err := LoadConfig(cfg)
+	if err != nil || c.Verify != DefaultPolicy() || c.Tools != DefaultTools() {
+		t.Fatalf("expected defaults from a comments-only file, got %+v %v", c, err)
+	}
+}

@@ -195,3 +195,35 @@ func TestCommitLandsExactlyTheJudgedTree(t *testing.T) {
 		t.Fatalf("expected a clean index after the commit, got %v", after.Files)
 	}
 }
+
+// TestCommitWithoutGPGWhenNotSigning: a host without gpg still commits unsigned changes; the
+// program is consulted only when a signature will be made.
+func TestCommitWithoutGPGWhenNotSigning(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
+	_, err := c.Commit(context.Background(), CommitOptions{GPG: "/nonexistent/gpg"})
+	if err != nil {
+		t.Fatalf("expected an unsigned commit to land without gpg, got %v", err)
+	}
+}
+
+func TestCommitAppendsToAnExistingTrailerBlock(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\n\nSigned-off-by: Alice <alice@example.com>\nCo-authored-by: Bob <bob@example.com>\n"))
+	_, err := c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := git(context.Background(), root, "log", "-1", "--format=%B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Signed-off-by: Alice <alice@example.com>\nCo-authored-by: Bob <bob@example.com>\nSigned-off-by: Aspis Test <aspis@example.com>\n"
+	if !strings.HasSuffix(strings.TrimRight(string(body), "\n")+"\n", want) {
+		t.Fatalf("expected the sign-off appended to the trailer block, got %q", body)
+	}
+}

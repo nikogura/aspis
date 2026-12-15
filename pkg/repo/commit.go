@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
 )
 
@@ -30,18 +32,23 @@ type CommitOptions struct {
 	// RequireSigning signs the commit regardless of the repository's own configuration, which
 	// the author of the change can write. Without it, signing follows commit.gpgsign.
 	RequireSigning bool
-	// GPG is the absolute path of the gpg program to sign with. Empty leaves it to git's
-	// configuration, which the author can also write; the installed system configuration sets it.
+	// GPG is the absolute path of the gpg program to sign with. It is consulted, and held to the
+	// ownership test, only when a signature will be made; a host without gpg commits unsigned
+	// changes as before. Empty leaves the program to git's configuration.
 	GPG string
 }
+
+// trailerLine matches one "Key: value" line of a git trailer block.
+var trailerLine = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*: .+$`)
 
 // Commit records the judged tree as a commit on HEAD, under the operator's git identity, with
 // a sign-off trailer, using the judged message bytes. It is built from plumbing: the tree
 // object written when the change was loaded is committed directly with commit-tree, and HEAD
-// is advanced with update-ref against the HEAD that was read, which is atomic. No porcelain
-// runs, so no hook runs, and the index is never consulted at the moment of commit: a process
-// racing to stage more cannot change what lands. The landed commit is read back and compared
-// to what was judged before success is reported. It returns the new commit's hash.
+// is advanced with update-ref against the HEAD that was read, which is atomic, including on an
+// unborn branch, where the ref must not yet exist. No porcelain runs, so no hook runs, and the
+// index is never consulted at the moment of commit: a process racing to stage more cannot
+// change what lands. The landed commit is read back and compared to what was judged before
+// success is reported. It returns the new commit's hash.
 func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, err error) {
 	if len(c.Files) == 0 {
 		err = ErrNothingStaged
@@ -74,12 +81,20 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 	if err != nil {
 		return hash, err
 	}
-	args := c.configArgs(ctx, opts)
+	sign := c.shouldSign(ctx, opts)
+	if sign && opts.GPG != "" {
+		err = TrustedPath(opts.GPG, c.Root, os.Getuid())
+		if err != nil {
+			err = fmt.Errorf("cannot sign: %w", err)
+			return hash, err
+		}
+	}
+	args := configArgs(opts, sign)
 	args = append(args, "commit-tree", c.Tree)
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
-	if c.shouldSign(ctx, opts) {
+	if sign {
 		args = append(args, "-S")
 	}
 	var out []byte
@@ -89,11 +104,9 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 		return hash, err
 	}
 	hash = strings.TrimSpace(string(out))
-	refArgs := []string{"update-ref", "-m", "aspis commit", "HEAD", hash}
-	if parent != "" {
-		refArgs = append(refArgs, parent)
-	}
-	_, err = git(ctx, c.Root, refArgs...)
+	// The old value is the HEAD that was read, or the empty string, which tells git the ref
+	// must not exist yet. Either way a racing commit makes this fail instead of being lost.
+	_, err = git(ctx, c.Root, "update-ref", "-m", "aspis commit", "HEAD", hash, parent)
 	if err != nil {
 		err = fmt.Errorf("failed to advance HEAD: %w", err)
 		return hash, err
@@ -102,8 +115,9 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 	return hash, err
 }
 
-// signedOff returns the judged message with the committer's Signed-off-by trailer, added only
-// when it is not already the last trailer, as git's own --signoff behaves.
+// signedOff returns the judged message with the committer's Signed-off-by trailer, added the
+// way git's own --signoff adds it: onto an existing trailer block when the message ends in
+// one, as a new block otherwise, and not at all when it is already the last trailer.
 func (c *Change) signedOff(ctx context.Context) (message string, err error) {
 	var ident string
 	ident, err = committerIdent(ctx, c.Root)
@@ -112,21 +126,33 @@ func (c *Change) signedOff(ctx context.Context) (message string, err error) {
 	}
 	trailer := "Signed-off-by: " + ident
 	message = strings.TrimRight(c.Message, "\n") + "\n"
-	lines := strings.Split(strings.TrimRight(message, "\n"), "\n")
-	if strings.TrimSpace(lines[len(lines)-1]) == trailer {
+	paragraphs := strings.Split(strings.TrimRight(message, "\n"), "\n\n")
+	last := strings.Split(paragraphs[len(paragraphs)-1], "\n")
+	if strings.TrimSpace(last[len(last)-1]) == trailer {
 		return message, err
 	}
-	if !strings.HasPrefix(lines[len(lines)-1], "Signed-off-by: ") {
+	if !isTrailerBlock(last) || len(paragraphs) == 1 {
 		message += "\n"
 	}
 	message += trailer + "\n"
 	return message, err
 }
 
+// isTrailerBlock reports whether every line is a "Key: value" trailer.
+func isTrailerBlock(lines []string) (block bool) {
+	for _, l := range lines {
+		if !trailerLine.MatchString(strings.TrimSpace(l)) {
+			return block
+		}
+	}
+	block = len(lines) > 0
+	return block
+}
+
 // configArgs are the -c overrides that put signing under the operator's control rather than
-// the repository's: the gpg program, and signing itself when required.
-func (c *Change) configArgs(_ context.Context, opts CommitOptions) (args []string) {
-	if opts.GPG != "" {
+// the repository's: the gpg program when a signature is made, and signing itself when required.
+func configArgs(opts CommitOptions, sign bool) (args []string) {
+	if sign && opts.GPG != "" {
 		args = append(args, "-c", "gpg.program="+opts.GPG)
 	}
 	if opts.RequireSigning {
@@ -147,22 +173,24 @@ func (c *Change) shouldSign(ctx context.Context, opts CommitOptions) (sign bool)
 	return sign
 }
 
-// verifyLanded reads the commit back and confirms it carries the judged tree and message.
+// verifyLanded reads the commit object back, through plumbing immune to the repository's
+// encoding configuration, and confirms it carries the judged tree and message.
 func (c *Change) verifyLanded(ctx context.Context, hash string, message string) (err error) {
 	var out []byte
-	out, err = git(ctx, c.Root, "rev-parse", hash+"^{tree}")
+	out, err = git(ctx, c.Root, "cat-file", "commit", hash)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(out)) != c.Tree {
-		err = fmt.Errorf("%w: tree %.12s, judged %.12s", ErrCommitMismatch, strings.TrimSpace(string(out)), c.Tree)
+	header, body, found := strings.Cut(string(out), "\n\n")
+	if !found {
+		err = fmt.Errorf("%w: commit object %.12s has no message", ErrCommitMismatch, hash)
 		return err
 	}
-	out, err = git(ctx, c.Root, "log", "-1", "--format=%B", hash)
-	if err != nil {
+	if !strings.Contains(header, "\ntree "+c.Tree+"\n") && !strings.HasPrefix(header, "tree "+c.Tree+"\n") {
+		err = fmt.Errorf("%w: tree is not %.12s", ErrCommitMismatch, c.Tree)
 		return err
 	}
-	if strings.TrimRight(string(out), "\n") != strings.TrimRight(message, "\n") {
+	if strings.TrimRight(body, "\n") != strings.TrimRight(message, "\n") {
 		err = fmt.Errorf("%w: the message differs from the one judged", ErrCommitMismatch)
 		return err
 	}

@@ -5,7 +5,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -29,13 +28,7 @@ so an operator or a CI job can prove an installation before relying on it.`,
 func runVerify(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	if len(args) == 0 {
-		var wd string
-		wd, err = os.Getwd()
-		if err != nil {
-			err = fmt.Errorf("failed to read the working directory: %w", err)
-			return err
-		}
-		_, _, err = trustCheck(out, wd)
+		_, _, err = trustCheck(cmd.Context(), out)
 		if err != nil {
 			return err
 		}

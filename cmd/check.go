@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 	"github.com/nikogura/aspis/pkg/aspis"
 	"github.com/nikogura/aspis/pkg/checks"
 	"github.com/nikogura/aspis/pkg/repo"
+	"github.com/nikogura/aspis/pkg/verify"
 )
 
 //nolint:gochecknoglobals // Cobra boilerplate
@@ -69,6 +71,7 @@ func judge(cmd *cobra.Command, set aspis.RuleSet, chg repo.Change) (v verdict, e
 }
 
 func runCheck(cmd *cobra.Command) (err error) {
+	adviseWithInstalledTools()
 	var set aspis.RuleSet
 	set, err = aspis.LoadRules(rulesFile)
 	if err != nil {
@@ -165,4 +168,20 @@ func writeJSON(out io.Writer, rep checks.Report, files int) (err error) {
 		return err
 	}
 	return err
+}
+
+// adviseWithInstalledTools points advisory commands at the installed git when the system
+// configuration names one that exists, and otherwise leaves git to PATH. Advice is not a
+// commit: the pinned, ownership-tested path matters when something lands, and commit
+// establishes it itself before its first git command.
+func adviseWithInstalledTools() {
+	cfg, err := verify.LoadConfig(installedConfig)
+	if err != nil {
+		return
+	}
+	_, err = os.Stat(cfg.Tools.Git)
+	if err != nil {
+		return
+	}
+	repo.SetGitPath(cfg.Tools.Git)
 }

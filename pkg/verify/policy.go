@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -106,6 +107,11 @@ func LoadConfig(path string) (cfg Config, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	err = dec.Decode(&read)
+	if errors.Is(err, io.EOF) {
+		// A file with no document, empty or comments only, means the defaults.
+		err = nil
+		return cfg, err
+	}
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", path, err)
 		return cfg, err

@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -63,7 +64,7 @@ func TestVerifyArtifactsUnderInstalledPolicy(t *testing.T) {
 func TestVerifyInstalledProctorUsesTrustCheck(t *testing.T) {
 	called := false
 	previous := trustCheck
-	trustCheck = func(_ io.Writer, _ string) (rules []byte, cfg verify.Config, err error) {
+	trustCheck = func(_ context.Context, _ io.Writer) (rules []byte, cfg verify.Config, err error) {
 		called = true
 		return rules, cfg, err
 	}
