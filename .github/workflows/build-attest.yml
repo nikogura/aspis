@@ -1,0 +1,79 @@
+# Build and attest: the reusable workflow that gives a release SLSA Build Level 3.
+#
+# The build and the attestation both happen here, inside a reusable workflow, isolated from the
+# calling workflow. That isolation is what GitHub's artifact attestations need to claim Build L3
+# rather than L2. The caller gets back an artifact bundle of binaries and a checksums file, each
+# attested, and verifies them with gh attestation verify before it publishes anything.
+#
+# The caller's repository supplies the build through its Makefile: make release writes every
+# target binary and checksums.txt into release-assets/, hermetically, from vendored modules and
+# the toolchain pinned in go.mod. This workflow runs it twice and refuses to attest anything that
+# did not come out byte-identical both times.
+name: Build and Attest
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: Name of the uploaded artifact holding release-assets/
+        type: string
+        default: release-assets
+    outputs:
+      checksums:
+        description: The contents of checksums.txt
+        value: ${{ jobs.build.outputs.checksums }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: Hermetic build, reproduced, attested
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      checksums: ${{ steps.sums.outputs.checksums }}
+    steps:
+      - name: Checkout the calling repository
+        uses: actions/checkout@v4
+
+      - name: Set up the pinned Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build every target
+        run: make release RELEASE_DIR=release-assets
+
+      - name: Build every target again, independently
+        run: make release RELEASE_DIR=release-assets-again
+
+      - name: Refuse anything that did not reproduce
+        run: |
+          cd release-assets
+          for f in *; do cmp "$f" "../release-assets-again/$f" || { echo "$f is not reproducible"; exit 1; }; done
+          echo "every artifact reproduced byte for byte"
+
+      - name: Record the checksums
+        id: sums
+        run: |
+          {
+            echo 'checksums<<EOF'
+            cat release-assets/checksums.txt
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest the build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Upload the attested artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: release-assets/
+          if-no-files-found: error

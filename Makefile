@@ -5,7 +5,7 @@ BIN := bin
 GOLANGCI_LINT := $(BIN)/golangci-lint
 NAMEDRETURNS  := $(BIN)/namedreturns
 
-.PHONY: all build test test-hook test-reproducible lint deps clean install install-hook checksums vendor
+.PHONY: all build test test-hook test-reproducible lint deps clean install install-hook checksums vendor release
 
 all: lint test build
 
@@ -107,3 +107,16 @@ test-reproducible:
 	GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis.second .
 	@cmp $(BIN)/aspis.first $(BIN)/aspis.second && echo "reproducible: $$(sha256sum $(BIN)/aspis.first | cut -c1-64)"
 	@rm -f $(BIN)/aspis.first $(BIN)/aspis.second
+
+# Release binaries for every target, built the same hermetic way, into RELEASE_DIR with a
+# checksums file. The reusable build-and-attest workflow runs this; so can an operator.
+RELEASE_DIR ?= release-assets
+TARGETS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+release:
+	rm -rf $(RELEASE_DIR) && mkdir -p $(RELEASE_DIR)
+	for target in $(TARGETS); do \
+		os=$${target%/*}; arch=$${target#*/}; \
+		GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
+			go build -mod=vendor -trimpath -o $(RELEASE_DIR)/aspis-$$os-$$arch . || exit 1; \
+	done
+	cd $(RELEASE_DIR) && sha256sum aspis-* > checksums.txt

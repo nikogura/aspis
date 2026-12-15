@@ -67,3 +67,71 @@ jobs:
           echo "this runner:  $HERE"
           echo "first runner: $THERE"
           test "$HERE" = "$THERE"
+
+  # The release binaries are built and attested inside the reusable workflow, which is what
+  # makes the provenance SLSA Build L3. Nothing below publishes until that has run.
+  build:
+    name: Build and Attest
+    needs: [test, reproducible]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-attest.yml
+
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download the attested artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      # Verification is part of the pipeline, not a suggestion to users: every artifact must carry
+      # provenance signed by this repository's build-and-attest workflow, or nothing is released.
+      - name: Verify the provenance of every artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in release-assets/*; do
+            gh attestation verify "$f" --repo "${{ github.repository }}" \
+              --signer-workflow "${{ github.repository }}/.github/workflows/build-attest.yml"
+          done
+
+      - name: Compute the version
+        id: semver
+        uses: paulhatch/semantic-version@v5
+        with:
+          tag_prefix: v
+          major_pattern: "BREAKING CHANGE:"
+          minor_pattern: "feat"
+          version_format: "${major}.${minor}.${patch}"
+          bump_each_commit: false
+
+      - name: Tag and release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.semver.outputs.version }}
+          name: v${{ steps.semver.outputs.version }}
+          files: release-assets/*
+          body: |
+            Built hermetically from vendored modules and the toolchain pinned in go.mod, reproduced
+            byte for byte on independent runners, and attested with SLSA Build Level 3 provenance.
+
+            Verify a download before trusting it:
+
+            ```
+            gh attestation verify aspis-linux-amd64 --repo ${{ github.repository }}
+            sha256sum -c checksums.txt
+            ```

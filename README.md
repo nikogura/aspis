@@ -177,6 +177,22 @@ agent runs as, and every piece of the gate sits on the far side of it:
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
 the tests, which the author can edit along with the code. That is what the second reader is for.
 
+## Releases
+
+Every release is built by the reusable workflow in `.github/workflows/build-attest.yml`: `make release` runs twice,
+anything that is not byte-identical both times is refused, and every artifact is attested with GitHub artifact
+attestations from inside that workflow, which is what makes the provenance SLSA Build Level 3. The publish job
+verifies each artifact against the signer workflow before it tags and releases, so a release that reaches you
+has already been checked once. Check it again before trusting it:
+
+```
+gh attestation verify aspis-linux-amd64 --repo nikogura/aspis
+sha256sum -c checksums.txt
+```
+
+Other repositories get the same provenance by calling the reusable workflow, pinned by commit, with a
+`make release` of their own.
+
 ## Status
 
 Pre-release. `check` and `commit` work against the shipped rule set; the hook that routes an agent's
