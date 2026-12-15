@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nikogura/aspis/pkg/aspis"
 	"github.com/nikogura/aspis/pkg/repo"
@@ -43,9 +44,12 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 		}
 		findings = append(findings, found...)
 	}
+	// The message is scanned without the allow marker. A marker in a file is reviewed where it
+	// sits; a marker in the message body is written by the author the rule guards against and
+	// shown to nobody before the commit, so the message is never allowed to waive its own scan.
 	if rule.Scope.Commit && chg.Message != "" {
 		var found []Finding
-		found, err = scanLines("commit", []byte(chg.Message), rule.Check.AllowMarker, patterns)
+		found, err = scanLines("commit", []byte(chg.Message), "", patterns)
 		if err != nil {
 			return findings, err
 		}
@@ -357,10 +361,55 @@ func lastLines(out string, n int) (tail string) {
 	return tail
 }
 
-// countWord counts whole-word, case-insensitive occurrences of term, so "seam" does not count
-// "seamless".
+// countWord counts whole-word, case-insensitive occurrences of term: those with no word
+// character on either side, so "seam" does not count "seamless". The edges are tested
+// directly rather than with \b, which is a transition between a word and a non-word character
+// and so can never sit beside a term whose own edge is not a word character; under \b a term
+// such as "C++" or ".NET" would never match and its limit would be silently dead.
 func countWord(text string, term string) (count int) {
-	re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(term) + `\b`)
-	count = len(re.FindAllStringIndex(text, -1))
+	haystack := strings.ToLower(text)
+	needle := strings.ToLower(term)
+	if needle == "" {
+		return count
+	}
+	pos := 0
+	for {
+		idx := strings.Index(haystack[pos:], needle)
+		if idx < 0 {
+			break
+		}
+		start := pos + idx
+		end := start + len(needle)
+		if !wordRuneBefore(haystack, start) && !wordRuneAt(haystack, end) {
+			count++
+		}
+		pos = end
+	}
 	return count
+}
+
+// wordRuneBefore reports whether the rune ending at byte offset i is a word character.
+func wordRuneBefore(s string, i int) (word bool) {
+	if i <= 0 {
+		return word
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	word = isWordRune(r)
+	return word
+}
+
+// wordRuneAt reports whether the rune starting at byte offset i is a word character.
+func wordRuneAt(s string, i int) (word bool) {
+	if i >= len(s) {
+		return word
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	word = isWordRune(r)
+	return word
+}
+
+// isWordRune matches the \w class: letters, digits, and the underscore.
+func isWordRune(r rune) (word bool) {
+	word = r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	return word
 }

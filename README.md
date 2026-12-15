@@ -172,8 +172,11 @@ agent runs as, and every piece of the gate sits on the far side of it:
   unstaged exceptions file waives nothing.
 - **The judgement window is closed.** The index is hashed when the change is loaded and hashed again before
   the commit; the oracle runs arbitrary commands in between, and anything it stages is content no rule saw,
-  so it does not land. The message committed is the message judged, passed to git from memory rather than
-  re-read from the file. Trust in the binary and the rule set is established before the rules are parsed,
+  so it does not land. HEAD is recorded at the same moment and must still be there: the judged tree is the
+  whole index as it stood on that HEAD, and committed onto a HEAD that moved while the oracle ran it would
+  also undo whatever landed in between, a human's own fix in their own window among them. A moved HEAD
+  refuses the commit, and the change is judged again. The message committed is the message judged, passed to
+  git from memory rather than re-read from the file. Trust in the binary and the rule set is established before the rules are parsed,
   and the bytes verified are the bytes parsed.
 - **Rule files live beside the rules.** A `patterns_from` list resolves only inside the rules directory:
   never an absolute path, never a parent, never the environment. The forbidden-terms list for the `public`
@@ -184,8 +187,8 @@ agent runs as, and every piece of the gate sits on the far side of it:
 - **The programs are pinned.** Git and gpg run by absolute path from `/etc/aspis/config.yaml`, never by a
   name looked up on `PATH`, and both pass the ownership test. The ownership test walks every directory above
   a file as well, since a file nobody can write can still be renamed aside if its directory is writable. The commit itself is built from plumbing:
-  `commit-tree` on the judged tree and `update-ref` against the HEAD that was read, which is atomic, runs no
-  hook, and never consults the index at the moment of commit. The landed commit is read back and compared to
+  `commit-tree` on the judged tree and `update-ref` against the HEAD recorded at judgement, which is atomic,
+  runs no hook, and never consults the index at the moment of commit. The landed commit is read back and compared to
   the judged tree and message before success is reported. With `commit.require_signing` on, signing is forced
   regardless of the repository's own git configuration, which the author can write. The signing decision is
   binding in both directions: when a signature is made, the format is forced to OpenPGP and the program to the
@@ -207,7 +210,9 @@ agent runs as, and every piece of the gate sits on the far side of it:
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,
   root-owned, with a managed `settings` file that names it; managed settings override `~/.claude`, which the
-  agent can write. The hook has its own test cases, run by `make test`.
+  agent can write. The command text is flattened to one line before it is matched, so a command split across
+  continuation lines is seen whole, and a match ends at any shell metacharacter, not only at whitespace. The
+  hook has its own test cases, run by `make test`.
 
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
 the tests, which the author can edit along with the code. That is what the second reader is for.

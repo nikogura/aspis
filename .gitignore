@@ -7,3 +7,4 @@ dist/
 .vscode/
 *.sha256
 rules/forbidden-terms.txt
+docs/reviews/

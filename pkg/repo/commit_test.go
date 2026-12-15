@@ -77,6 +77,64 @@ func TestCommitRefusesAnIndexChangedAfterJudgement(t *testing.T) {
 	}
 }
 
+// TestCommitRefusesAHeadThatMovedAfterJudgement: the judged tree is the index as it stood on
+// the HEAD read at load. A commit that lands on HEAD while the oracle runs, the human's own
+// fix in their own window, is not built over; the change is refused, the human's commit stays
+// HEAD, and a fresh judgement against the new HEAD commits.
+func TestCommitRefusesAHeadThatMovedAfterJudgement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	msg := MessageFile(t, "feat: add a\n")
+	c := MustLoad(t, root, msg)
+	if c.Head != "" {
+		t.Fatalf("expected an unborn HEAD to be recorded as empty, got %q", c.Head)
+	}
+	racing := LandWithoutIndex(t, root, "b.txt", "the human's fix\n")
+	_, err := c.Commit(ctx, CommitOptions{})
+	if !errors.Is(err, ErrHeadChanged) {
+		t.Fatalf("expected ErrHeadChanged, got %v", err)
+	}
+	out, err := git(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != racing {
+		t.Fatalf("expected the racing commit to remain HEAD, got %s", out)
+	}
+
+	// A commit made with porcelain in the human's window leaves the index carrying what it
+	// committed; the plumbing above did not, so the index is brought up to HEAD for that path
+	// before the change is judged again.
+	_, err = git(ctx, root, "restore", "--staged", "--", "b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := MustLoad(t, root, msg)
+	if again.Head != racing {
+		t.Fatalf("expected the new judgement to record HEAD %s, got %q", racing, again.Head)
+	}
+	hash, err := again.Commit(ctx, CommitOptions{})
+	if err != nil {
+		t.Fatalf("expected the fresh judgement to commit, got %v", err)
+	}
+	out, err = git(ctx, root, "rev-parse", hash+"^")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != racing {
+		t.Fatalf("expected the landed commit's parent to be the racing commit %s, got %s", racing, out)
+	}
+	out, err = git(ctx, root, "ls-tree", "--name-only", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "a.txt") || !strings.Contains(string(out), "b.txt") {
+		t.Fatalf("expected the landed tree to carry both the change and the human's fix, got %q", out)
+	}
+}
+
 // TestCommitUsesTheJudgedMessage proves the message that lands is the one that was judged,
 // not whatever the message file holds by the time git runs.
 func TestCommitUsesTheJudgedMessage(t *testing.T) {

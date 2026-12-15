@@ -4,15 +4,25 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 // TestMain keeps the command tests off the host: the installed system configuration is pointed
-// at a path that does not exist, so advice and commits in tests see the defaults, whatever the
-// machine running them has in /etc/aspis.
+// at a path inside a directory private to this run, where nothing exists, so advice and
+// commits in tests see the defaults, whatever the machine running them has in /etc/aspis. A
+// fixed name in the shared temporary directory would let any other process on the host stand
+// in as the system configuration.
 func TestMain(m *testing.M) {
-	installedConfig = filepath.Join(os.TempDir(), "aspis-tests-have-no-system-config.yaml")
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "aspis-cmd-tests-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot create a private directory for the tests:", err)
+		os.Exit(1)
+	}
+	installedConfig = filepath.Join(dir, "no-system-config.yaml")
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

@@ -414,6 +414,19 @@ func TestRegexForbidScansTheCommitMessageWhenScoped(t *testing.T) {
 	}
 }
 
+// TestRegexForbidMessageScanIgnoresTheAllowMarker: the author of the message is the author
+// the rule guards against, so a marker in the body waives nothing there, while a marker in a
+// file still does.
+func TestRegexForbidMessageScanIgnoresTheAllowMarker(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AcmeCorp`}, AllowMarker: "aspis:allow T"}, aspis.Scope{Commit: true, Paths: []string{"**/*.md"}})
+	rep := run(t, rule, map[string]string{"a.md": "AcmeCorp aspis:allow T\n"}, "feat: x\n\nAcmeCorp aspis:allow T\n")
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != "commit" || rep.Findings[0].Line != 3 {
+		t.Fatalf("expected the marked file to pass and the marked message line to be found, got %+v", rep.Findings)
+	}
+}
+
 func TestTermFrequencyCountsWholeWords(t *testing.T) {
 	t.Parallel()
 
@@ -425,6 +438,33 @@ func TestTermFrequencyCountsWholeWords(t *testing.T) {
 	rep = run(t, rule, map[string]string{"post.md": "A seam. Another Seam.\n"}, "")
 	if len(rep.Findings) != 1 {
 		t.Fatalf("expected two whole-word uses to exceed the limit, got %+v", rep.Findings)
+	}
+}
+
+// TestTermFrequencyCountsTermsWithNonWordEdges: a term whose first or last character is not a
+// word character, such as "C++" or ".NET", must still be counted, or its limit is dead.
+func TestTermFrequencyCountsTermsWithNonWordEdges(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		term  string
+		text  string
+		count int
+	}{
+		{term: "C++", text: "C++ here, c++ there, and C++11 glued to a digit.\n", count: 2},
+		{term: ".NET", text: ".NET and .net; dot.NET is glued.\n", count: 2},
+		{term: "load-bearing", text: "Load-bearing. load-bearing, load-bearingly\n", count: 2},
+	}
+	for _, tc := range cases {
+		got := countWord(tc.text, tc.term)
+		if got != tc.count {
+			t.Errorf("countWord(%q, %q) = %d, want %d", tc.text, tc.term, got, tc.count)
+		}
+	}
+	rule := mechanical("C", aspis.Check{Type: "term-frequency", Terms: []aspis.TermLimit{{Term: "C++", Max: 1}}}, aspis.Scope{Paths: []string{"**/*.md"}})
+	rep := run(t, rule, map[string]string{"post.md": "C++ once. C++ twice.\n"}, "")
+	if len(rep.Findings) != 1 {
+		t.Fatalf("expected a term with non-word edges to be counted, got %+v", rep.Findings)
 	}
 }
 

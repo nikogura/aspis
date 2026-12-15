@@ -19,6 +19,13 @@ var ErrNothingStaged = errors.New("nothing is staged")
 // content no rule saw, and the commit is refused rather than quietly recording less.
 var ErrIndexChanged = errors.New("the index changed after it was judged")
 
+// ErrHeadChanged is returned, wrapped, when HEAD no longer points where it did at judgement.
+// The judged tree is the whole index as it stood on that HEAD. Committed onto a HEAD that
+// moved while the oracle ran, which can be minutes, it would also revert everything the
+// intervening commit changed: a human's own fix, landed in their own window, silently
+// undone by a commit that passed every rule. The change is judged again against the new HEAD.
+var ErrHeadChanged = errors.New("HEAD moved after the change was judged")
+
 // ErrUnjudged is returned when a Change without a recorded index tree is asked to commit.
 var ErrUnjudged = errors.New("the change was not loaded by Load and cannot be committed")
 
@@ -39,12 +46,13 @@ type CommitOptions struct {
 
 // Commit records the judged tree as a commit on HEAD, under the operator's git identity, with
 // a sign-off trailer, using the judged message bytes. It is built from plumbing: the tree
-// object written when the change was loaded is committed directly with commit-tree, and HEAD
-// is advanced with update-ref against the HEAD that was read, which is atomic, including on an
-// unborn branch, where the ref must not yet exist. No porcelain runs, so no hook runs, and the
-// index is never consulted at the moment of commit: a process racing to stage more cannot
-// change what lands. The landed commit is read back and compared to what was judged before
-// success is reported. It returns the new commit's hash.
+// object written when the change was loaded is committed directly with commit-tree, onto the
+// HEAD recorded at the same moment, and HEAD is advanced with update-ref against that recorded
+// value, which is atomic, including on an unborn branch, where the ref must not yet exist. No
+// porcelain runs, so no hook runs, and the index is never consulted at the moment of commit: a
+// process racing to stage more cannot change what lands, and a commit that landed on HEAD
+// since judgement is refused rather than built over. The landed commit is read back and
+// compared to what was judged before success is reported. It returns the new commit's hash.
 func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, err error) {
 	if len(c.Files) == 0 && len(c.Deleted) == 0 {
 		err = ErrNothingStaged
@@ -72,11 +80,16 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 	if err != nil {
 		return hash, err
 	}
-	var parent string
-	parent, err = headCommit(ctx, c.Root)
+	var head string
+	head, err = headCommit(ctx, c.Root)
 	if err != nil {
 		return hash, err
 	}
+	if head != c.Head {
+		err = fmt.Errorf("%w: judged on %.12s, found %.12s; run the judgement again", ErrHeadChanged, orUnborn(c.Head), orUnborn(head))
+		return hash, err
+	}
+	parent := c.Head
 	var sign bool
 	sign, err = c.WillSign(ctx, opts)
 	if err != nil {
@@ -187,6 +200,15 @@ func (c *Change) verifyLanded(ctx context.Context, hash string, message string) 
 		return err
 	}
 	return err
+}
+
+// orUnborn names an empty HEAD hash for an error message.
+func orUnborn(hash string) (named string) {
+	named = hash
+	if named == "" {
+		named = "an unborn branch"
+	}
+	return named
 }
 
 // headCommit returns the hash HEAD points at, or an empty string on an unborn branch.

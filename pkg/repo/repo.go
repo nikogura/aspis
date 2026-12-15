@@ -73,7 +73,12 @@ type Change struct {
 	Deleted []string
 	// Tree is the hash of the index as it was when the change was loaded. Commit refuses to
 	// record an index that no longer hashes to it: what is judged is what lands.
-	Tree     string
+	Tree string
+	// Head is the commit HEAD pointed at when the change was loaded, or empty on an unborn
+	// branch. The judged tree is a snapshot of the whole index against that HEAD; committed
+	// onto any other parent it would also undo whatever that parent changed, which is a
+	// difference no rule saw. Commit refuses a HEAD that has moved.
+	Head     string
 	contents map[string][]byte
 }
 
@@ -111,6 +116,10 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 		return c, err
 	}
 	c.Tree, err = indexTree(ctx, c.Root)
+	if err != nil {
+		return c, err
+	}
+	c.Head, err = headCommit(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}

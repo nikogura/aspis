@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -128,4 +129,39 @@ func withCommit(t *testing.T, root string) {
 	if err != nil {
 		t.Fatalf("failed to commit the base: %v", err)
 	}
+}
+
+// LandWithoutIndex lands a commit on HEAD that adds one file, built from plumbing without
+// touching the index, the way a commit made in another window or another clone arrives: HEAD
+// moves and the staged change under judgement is untouched. It returns the new commit's hash.
+func LandWithoutIndex(t *testing.T, root string, name string, content string) (hash string) {
+	t.Helper()
+	ctx := context.Background()
+	blob, err := gitInput(ctx, root, []byte(content), "hash-object", "-w", "--stdin")
+	if err != nil {
+		t.Fatalf("failed to write the blob: %v", err)
+	}
+	entry := "100644 blob " + strings.TrimSpace(string(blob)) + "\t" + name + "\n"
+	tree, err := gitInput(ctx, root, []byte(entry), "mktree")
+	if err != nil {
+		t.Fatalf("failed to write the tree: %v", err)
+	}
+	parent, err := headCommit(ctx, root)
+	if err != nil {
+		t.Fatalf("failed to read HEAD: %v", err)
+	}
+	args := []string{"commit-tree", strings.TrimSpace(string(tree)), "--no-gpg-sign"}
+	if parent != "" {
+		args = append(args, "-p", parent)
+	}
+	commit, err := gitInput(ctx, root, []byte("fix: landed in another window\n"), args...)
+	if err != nil {
+		t.Fatalf("failed to build the racing commit: %v", err)
+	}
+	hash = strings.TrimSpace(string(commit))
+	_, err = git(ctx, root, "update-ref", "HEAD", hash, parent)
+	if err != nil {
+		t.Fatalf("failed to move HEAD: %v", err)
+	}
+	return hash
 }
