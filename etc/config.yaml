@@ -16,11 +16,18 @@
 #
 # Signatures must be by an identity in the truststore: a file of armored public key blocks, as
 # produced by `gpg --export --armor`.
+#
+# An attestation is bound to the artifact by sha256, and to its role by name: the binary verifies
+# only under aspis or aspis-<os>-<arch>, a rule set only under aspis-rules-<set>.yaml, the names the
+# release publishes them under, so a rule set attested by the same key cannot be installed and
+# verified as the binary. With source_repository set, the provenance must also record a build
+# from that repository, as GitHub writes it.
 verify:
   truststore: /etc/aspis/truststore.asc
   checksum: optional
   signature: optional
   attestation: optional
+  # source_repository: https://github.com/nikogura/aspis
 
 # How the proctor records a commit. The repository's own git configuration is writable by the
 # author of a change, so a signing requirement that matters lives here: with require_signing on,

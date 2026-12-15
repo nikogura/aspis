@@ -189,7 +189,7 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 		return rules, cfg, err
 	}
 	var rep verify.Report
-	rep, err = verify.Verify(exe, policy)
+	rep, err = verify.Verify(exe, verify.KindBinary, policy)
 	if err != nil {
 		return rules, cfg, err
 	}
@@ -199,7 +199,7 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 		err = fmt.Errorf("failed to read the installed rules %s: %w", installedRules, err)
 		return rules, cfg, err
 	}
-	rep, err = verify.VerifyBytes(installedRules, rules, policy)
+	rep, err = verify.VerifyBytes(installedRules, rules, verify.KindRules, policy)
 	if err != nil {
 		return rules, cfg, err
 	}

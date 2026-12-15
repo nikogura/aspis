@@ -44,10 +44,10 @@ type Report struct {
 	Signer string
 }
 
-// Verify runs every leg the policy enables against the artifact at path. It returns an error
-// when a required sidecar is absent or any present sidecar fails. The report is filled as far
-// as verification got.
-func Verify(path string, policy Policy) (rep Report, err error) {
+// Verify runs every leg the policy enables against the artifact at path, which plays the role
+// kind. It returns an error when a required sidecar is absent or any present sidecar fails. The
+// report is filled as far as verification got.
+func Verify(path string, kind Kind, policy Policy) (rep Report, err error) {
 	var data []byte
 	data, err = os.ReadFile(path) //nolint:gosec // the artifact path is operator-supplied by design
 	if err != nil {
@@ -55,14 +55,14 @@ func Verify(path string, policy Policy) (rep Report, err error) {
 		rep.Artifact = path
 		return rep, err
 	}
-	rep, err = VerifyBytes(path, data, policy)
+	rep, err = VerifyBytes(path, data, kind, policy)
 	return rep, err
 }
 
-// VerifyBytes verifies data as the artifact at path, whose sidecars sit beside path. A caller
-// that goes on to use the bytes passes the same buffer it verified, so what was checked is
-// what is used.
-func VerifyBytes(path string, data []byte, policy Policy) (rep Report, err error) {
+// VerifyBytes verifies data as the artifact at path, whose sidecars sit beside path, in the
+// role kind. A caller that goes on to use the bytes passes the same buffer it verified, so what
+// was checked is what is used.
+func VerifyBytes(path string, data []byte, kind Kind, policy Policy) (rep Report, err error) {
 	rep.Artifact = path
 	sum := sha256.Sum256(data)
 	rep.SHA256 = hex.EncodeToString(sum[:])
@@ -82,7 +82,7 @@ func VerifyBytes(path string, data []byte, policy Policy) (rep Report, err error
 		return rep, err
 	}
 	rep.Attestation, err = runLeg(policy.Attestation, path+AttestationSuffix, func(sidecar []byte) (legErr error) {
-		legErr = checkAttestation(policy.Truststore, path, rep.SHA256, sidecar)
+		legErr = checkAttestation(policy.Truststore, path, kind, rep.SHA256, policy.SourceRepository, sidecar)
 		return legErr
 	})
 	if err != nil {

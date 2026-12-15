@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -42,13 +43,24 @@ func runVerify(cmd *cobra.Command, args []string) (err error) {
 	}
 	for _, path := range args {
 		var rep verify.Report
-		rep, err = verify.Verify(path, policy)
+		rep, err = verify.Verify(path, kindOf(path), policy)
 		if err != nil {
 			return err
 		}
 		writeVerification(out, rep)
 	}
 	return err
+}
+
+// kindOf names the role an artifact given on the command line plays: a YAML file is a rule
+// set, anything else is the binary. The installed paths are verified under their known roles
+// without this guess.
+func kindOf(path string) (kind verify.Kind) {
+	kind = verify.KindBinary
+	if strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml") {
+		kind = verify.KindRules
+	}
+	return kind
 }
 
 //nolint:gochecknoinits // Cobra boilerplate

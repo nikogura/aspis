@@ -78,8 +78,15 @@ func digest(content string) (sha string) {
 }
 
 func attestation(name string, sha string) (doc string) {
+	doc = statement(`[{"name":"`+name+`","digest":{"sha256":"`+sha+`"}}]`, `{"buildType":"test"}`)
+	return doc
+}
+
+// statement builds an in-toto statement of the accepted type and predicate around the given
+// subjects and predicate JSON.
+func statement(subjects string, predicate string) (doc string) {
 	doc = `{"_type":"` + StatementTypeV1 + `","predicateType":"` + PredicateTypeSLSAProvenanceV1 +
-		`","subject":[{"name":"` + name + `","digest":{"sha256":"` + sha + `"}}],"predicate":{"buildType":"test"}}`
+		`","subject":` + subjects + `,"predicate":` + predicate + `}`
 	return doc
 }
 
@@ -93,7 +100,7 @@ func fixture(t *testing.T) (artifact string, policy Policy, trusted signer) {
 	write(t, artifact, "binary bytes\n")
 	write(t, artifact+ChecksumSuffix, digest("binary bytes\n")+"  tool\n")
 	trusted.sign(t, artifact)
-	write(t, artifact+AttestationSuffix, attestation("tool", digest("binary bytes\n")))
+	write(t, artifact+AttestationSuffix, attestation("aspis-linux-amd64", digest("binary bytes\n")))
 	trusted.sign(t, artifact+AttestationSuffix)
 	truststore := filepath.Join(dir, "truststore.asc")
 	write(t, truststore, stranger.public+trusted.public)
@@ -105,7 +112,7 @@ func TestVerifyAllLegsPass(t *testing.T) {
 	t.Parallel()
 
 	artifact, policy, _ := fixture(t)
-	rep, err := Verify(artifact, policy)
+	rep, err := Verify(artifact, KindBinary, policy)
 	if err != nil {
 		t.Fatalf("expected every leg to pass, got %v", err)
 	}
@@ -119,17 +126,86 @@ func TestVerifyAllLegsPass(t *testing.T) {
 	}
 }
 
-// TestAttestationBindsOnDigestNotName: install renames every artifact it places, so an
-// attestation made for the release name verifies the installed copy by its digest alone.
-func TestAttestationBindsOnDigestNotName(t *testing.T) {
+// TestAttestationBindsByDigestAndKind: the artifact is found among the subjects by digest,
+// whatever the installer renamed it to, and the subject it matches must carry a name of the
+// artifact's kind, so a rule set attested by the same key never verifies as the binary.
+func TestAttestationBindsByDigestAndKind(t *testing.T) {
 	t.Parallel()
 
-	artifact, policy, trusted := fixture(t)
-	write(t, artifact+AttestationSuffix, attestation("aspis-linux-amd64", digest("binary bytes\n")))
-	trusted.sign(t, artifact+AttestationSuffix)
-	rep, err := Verify(artifact, policy)
-	if err != nil || !rep.Attestation.OK {
-		t.Fatalf("expected the renamed artifact's attestation to verify by digest, got %+v %v", rep.Attestation, err)
+	release := func(name string, sha string) (doc string) {
+		// A release attestation names every asset at once; the artifact is one of them.
+		doc = statement(`[{"name":"aspis-darwin-arm64","digest":{"sha256":"`+digest("other")+`"}},`+
+			`{"name":"`+name+`","digest":{"sha256":"`+sha+`"}},`+
+			`{"name":"checksums.txt","digest":{"sha256":"`+digest("sums")+`"}}]`, `{"buildType":"test"}`)
+		return doc
+	}
+	cases := []struct {
+		name string
+		kind Kind
+		doc  string
+		want string
+	}{
+		{"binary among several subjects", KindBinary, release("aspis-linux-amd64", digest("binary bytes\n")), ""},
+		{"binary under its installed name", KindBinary, attestation("aspis", digest("binary bytes\n")), ""},
+		{"rules under the release name", KindRules, attestation("aspis-rules-nikogura.yaml", digest("binary bytes\n")), ""},
+		{"rules attested as the binary", KindBinary, attestation("aspis-rules-nikogura.yaml", digest("binary bytes\n")), "not a name a binary"},
+		{"binary attested as rules", KindRules, attestation("aspis-linux-amd64", digest("binary bytes\n")), "not a name a rules"},
+		{"any yaml the key attested", KindRules, attestation("other-repo.yaml", digest("binary bytes\n")), "not a name a rules"},
+		{"digest absent from every subject", KindBinary, release("aspis-linux-amd64", digest("other")), "no subject with sha256"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			artifact, policy, trusted := fixture(t)
+			write(t, artifact+AttestationSuffix, tc.doc)
+			trusted.sign(t, artifact+AttestationSuffix)
+			rep, err := Verify(artifact, tc.kind, policy)
+			switch {
+			case tc.want == "" && (err != nil || !rep.Attestation.OK):
+				t.Fatalf("expected the attestation to verify, got %+v %v", rep.Attestation, err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("expected refusal mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestAttestationBindsTheSourceWhenAsked: with source_repository set, the provenance must
+// record a build from that repository; unset, the source is not read.
+func TestAttestationBindsTheSourceWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	from := func(repo string) (doc string) {
+		doc = statement(`[{"name":"aspis-linux-amd64","digest":{"sha256":"`+digest("binary bytes\n")+`"}}]`,
+			`{"buildDefinition":{"externalParameters":{"workflow":{"ref":"refs/heads/main","repository":"`+repo+`","path":".github/workflows/ci.yml"}}}}`)
+		return doc
+	}
+	cases := []struct {
+		name   string
+		source string
+		doc    string
+		want   string
+	}{
+		{"from the named repository", "https://github.com/nikogura/aspis", from("https://github.com/nikogura/aspis"), ""},
+		{"from another repository", "https://github.com/nikogura/aspis", from("https://github.com/someone/fork"), "records a build from"},
+		{"no provenance to read", "https://github.com/nikogura/aspis", attestation("aspis-linux-amd64", digest("binary bytes\n")), "records a build from"},
+		{"source not asked for", "", from("https://github.com/someone/fork"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			artifact, policy, trusted := fixture(t)
+			policy.SourceRepository = tc.source
+			write(t, artifact+AttestationSuffix, tc.doc)
+			trusted.sign(t, artifact+AttestationSuffix)
+			rep, err := Verify(artifact, KindBinary, policy)
+			switch {
+			case tc.want == "" && (err != nil || !rep.Attestation.OK):
+				t.Fatalf("expected the attestation to verify, got %+v %v", rep.Attestation, err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("expected refusal mentioning %q, got %v", tc.want, err)
+			}
+		})
 	}
 }
 
@@ -160,9 +236,9 @@ func TestVerifyRefusesBrokenSidecars(t *testing.T) {
 		}, "not by an identity"},
 		{"attestation for another digest", func(t *testing.T, a string, trusted signer) {
 			t.Helper()
-			write(t, a+AttestationSuffix, attestation("tool", digest("other")))
+			write(t, a+AttestationSuffix, attestation("aspis-linux-amd64", digest("other")))
 			trusted.sign(t, a+AttestationSuffix)
-		}, "bound to sha256"},
+		}, "no subject with sha256"},
 		{"attestation unsigned", func(t *testing.T, a string, _ signer) {
 			t.Helper()
 			err := os.Remove(a + AttestationSuffix + SignatureSuffix)
@@ -172,7 +248,7 @@ func TestVerifyRefusesBrokenSidecars(t *testing.T) {
 		}, "attestation signature"},
 		{"attestation wrong type", func(t *testing.T, a string, trusted signer) {
 			t.Helper()
-			write(t, a+AttestationSuffix, strings.Replace(attestation("tool", digest("binary bytes\n")), "Statement/v1", "Statement/v0.1", 1))
+			write(t, a+AttestationSuffix, strings.Replace(attestation("aspis-linux-amd64", digest("binary bytes\n")), "Statement/v1", "Statement/v0.1", 1))
 			trusted.sign(t, a+AttestationSuffix)
 		}, "attestation type"},
 	}
@@ -181,7 +257,7 @@ func TestVerifyRefusesBrokenSidecars(t *testing.T) {
 			t.Parallel()
 			artifact, policy, trusted := fixture(t)
 			tc.break_(t, artifact, trusted)
-			_, err := Verify(artifact, policy)
+			_, err := Verify(artifact, KindBinary, policy)
 			if !errors.Is(err, ErrVerification) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected a verification error containing %q, got %v", tc.want, err)
 			}
@@ -197,24 +273,24 @@ func TestVerifyModes(t *testing.T) {
 	write(t, bare, "no sidecars\n")
 
 	optional := DefaultPolicy()
-	rep, err := Verify(bare, optional)
+	rep, err := Verify(bare, KindBinary, optional)
 	if err != nil || rep.Checksum.Present || rep.Signature.Present || rep.Attestation.Present {
 		t.Fatalf("expected an unadorned artifact to pass under optional, got %+v %v", rep, err)
 	}
 
 	off := Policy{Checksum: ModeOff, Signature: ModeOff, Attestation: ModeOff}
 	write(t, bare+ChecksumSuffix, digest("wrong")+"\n")
-	_, err = Verify(bare, off)
+	_, err = Verify(bare, KindBinary, off)
 	if err != nil {
 		t.Fatalf("expected off to ignore a broken sidecar, got %v", err)
 	}
-	_, err = Verify(bare, optional)
+	_, err = Verify(bare, KindBinary, optional)
 	if !errors.Is(err, ErrVerification) {
 		t.Fatalf("expected optional to refuse a present broken sidecar, got %v", err)
 	}
 
 	required := Policy{Checksum: ModeOff, Signature: ModeRequired, Attestation: ModeOff}
-	_, err = Verify(bare, required)
+	_, err = Verify(bare, KindBinary, required)
 	if !errors.Is(err, ErrVerification) || !strings.Contains(err.Error(), "required and absent") {
 		t.Fatalf("expected required to refuse an absent sidecar, got %v", err)
 	}

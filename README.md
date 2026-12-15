@@ -137,9 +137,14 @@ which is human-only. Never widen the rule's scope to skip test files: that is wh
 
 Before `commit` records anything, the binary and the installed rule set are verified the way
 [dbt](https://github.com/nikogura/dbt) verifies the tools it fetches: by checksum, by detached PGP signature
-against a truststore, and by a signed in-toto attestation bound to the artifact's sha256 and to nothing
-else: install renames what it places, the release binary to `aspis` and a house rule set to `rules.yaml`,
-and the digest identifies the bytes whatever they are called. Each leg looks for
+against a truststore, and by a signed in-toto attestation bound to the artifact's sha256 and to its role. The
+artifact is found among the attestation's subjects by digest, since a release attestation names every asset
+at once and install renames what it places; the subject it matches must then carry a name of the artifact's
+kind, `aspis` or `aspis-<os>-<arch>` for the binary and `aspis-rules-<set>.yaml` for a rule set, the names
+the release publishes them under. The digest proves which bytes were attested; the name proves what they
+were attested as, so a rule set attested by the same key never verifies as the binary, nor any other YAML
+as the rules. With `source_repository` set, the provenance must also record a build from that repository.
+Each leg looks for
 a sidecar beside the artifact (`.sha256`, `.asc`, `.att.json` with its own `.asc`), and each is switchable in
 `/etc/aspis/config.yaml`:
 

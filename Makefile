@@ -117,8 +117,11 @@ test-reproducible:
 	@cmp $(BIN)/aspis.first $(BIN)/aspis.second && echo "reproducible: $$(sha256sum $(BIN)/aspis.first | cut -c1-64)"
 	@rm -f $(BIN)/aspis.first $(BIN)/aspis.second
 
-# Release binaries for every target, built the same hermetic way, into RELEASE_DIR with a
-# checksums file. The reusable build-and-attest workflow runs this; so can an operator.
+# Release binaries for every target, built the same hermetic way, into RELEASE_DIR with the
+# shipped rule sets and a checksums file. The reusable build-and-attest workflow runs this; so
+# can an operator. Rule sets are published as aspis-rules-<set>.yaml so that an attestation
+# names what they are: the verifier accepts a rule set only under that name, and the binary
+# only as aspis or aspis-<os>-<arch>, so neither can be installed and verified as the other.
 RELEASE_DIR ?= release-assets
 TARGETS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 release:
@@ -127,5 +130,8 @@ release:
 		os=$${target%/*}; arch=$${target#*/}; \
 		GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
 			go build -mod=vendor -trimpath -buildvcs=false -o $(RELEASE_DIR)/aspis-$$os-$$arch . || exit 1; \
+	done
+	for set in rules/*.yaml; do \
+		cp $$set $(RELEASE_DIR)/aspis-rules-$$(basename $$set) || exit 1; \
 	done
 	cd $(RELEASE_DIR) && sha256sum aspis-* > checksums.txt

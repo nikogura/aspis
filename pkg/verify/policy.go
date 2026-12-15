@@ -37,6 +37,10 @@ type Policy struct {
 	Checksum    Mode   `yaml:"checksum"`
 	Signature   Mode   `yaml:"signature"`
 	Attestation Mode   `yaml:"attestation"`
+	// SourceRepository, when set, is the repository an attestation's provenance must record as
+	// the source of the build, as GitHub writes it: https://github.com/<owner>/<repo>. Empty
+	// leaves the source unchecked.
+	SourceRepository string `yaml:"source_repository"`
 }
 
 // Config is the system configuration file, of which verification is one section.
@@ -191,6 +195,9 @@ func (p Policy) merge(other Policy) (merged Policy) {
 	}
 	if other.Attestation != "" {
 		merged.Attestation = other.Attestation
+	}
+	if other.SourceRepository != "" {
+		merged.SourceRepository = other.SourceRepository
 	}
 	return merged
 }
