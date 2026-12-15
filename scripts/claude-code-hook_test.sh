@@ -71,7 +71,7 @@ expect 2 '/usr/local/bin/aspis check && bin/aspis commit -F msg.txt'
 expect 2 'go run . commit -F msg.txt'
 expect 2 'go run github.com/nikogura/aspis commit -F msg.txt'
 
-# Disguises the normalization removes.
+# Disguises the shell would resolve.
 expect 2 '\git commit -m x'
 expect 2 "'git' commit -m x"
 expect 2 '"git" commit -m x'
@@ -91,6 +91,7 @@ expect 2 'git push>/dev/null'
 expect 2 '(git push)'
 expect 2 '`git push`'
 expect 2 'echo $(git push)'
+expect 2 'echo "$(git push)"'
 expect 2 '{ git push; }'
 expect 2 'git push &'
 expect 2 'sh -c "git commit -m x"'
@@ -216,16 +217,20 @@ expect_tool 2 Write "$home/.aspis/exceptions.yaml" "$scratch"
 expect_tool 2 Edit "~/.aspis.yaml" "$scratch"
 expect_tool 2 Write "~/.aspis/rules/house.yaml" "$aspis_root"
 
-# Gate files through the shell: readers may read; anything else, or any redirection, is a write.
+# Gate files through the shell: readers may read; anything else writes.
 expect_in 0 'cat .aspis.yaml' "$scratch"
 expect_in 0 'git diff .aspis.yaml' "$scratch"
 expect_in 0 'grep -n enabled .aspis/exceptions.yaml' "$scratch"
 expect_in 0 'git show HEAD:.aspis.yaml' "$scratch"
 expect_in 0 'cat ~/.aspis.yaml' "$scratch"
 expect_in 0 'yq .enabled $HOME/.aspis.yaml' "$scratch"
+expect_in 0 '/usr/bin/cat ~/.aspis.yaml' "$scratch"
+expect_in 0 'sed -n 1,20p .aspis.yaml' "$scratch"
+expect_in 0 'find . -name .aspis.yaml' "$scratch"
+expect_in 0 'git add .aspis.yaml' "$scratch"
 expect_in 2 'echo x > .aspis.yaml' "$scratch"
-expect_in 2 'cat .aspis.yaml > copy.yaml' "$scratch"
 expect_in 2 'sed -i s/a/b/ .aspis.yaml' "$scratch"
+expect_in 2 'find . -name .aspis.yaml -delete' "$scratch"
 expect_in 2 'cp other.yaml .aspis/exceptions.yaml' "$scratch"
 expect_in 2 'tee .aspis.yaml < x' "$scratch"
 expect_in 2 'rm .aspis.yaml' "$scratch"
@@ -237,8 +242,88 @@ expect_in 0 'sed -i s/a/b/ .aspis.yaml' "$aspis_root"
 expect_in 0 'echo x > .aspis.yaml' "$aspis_root"
 expect_in 0 'cp etc/config.yaml /tmp/aspis-config.yaml' "$aspis_root"
 
-# Over-refusal the allowlist accepts: git as an argument is judged as an invocation.
-expect 2 'grep -rn git .'
+# A redirection is judged by its target, not by its presence beside a read.
+expect_in 0 'cat ~/.aspis.yaml 2>/dev/null' "$scratch"
+expect_in 0 'cat .aspis.yaml 2>&1' "$scratch"
+expect_in 0 'grep -q enabled .aspis.yaml >/dev/null' "$scratch"
+expect_in 0 'cat .aspis.yaml > copy.yaml' "$scratch"
+expect_in 0 'grep -n enabled ~/.aspis.yaml && date > /tmp/ts.txt' "$scratch"
+expect_in 0 'cat .aspis.yaml; make build > /tmp/build.log' "$scratch"
+expect_in 0 '/usr/local/bin/aspis check --rules ~/.aspis/rules/house.yaml 2>&1 | tail' "$scratch"
+expect_in 2 'cat payload > ~/.aspis.yaml' "$scratch"
+expect_in 2 'cat payload >> .aspis/exceptions.yaml' "$scratch"
+expect_in 2 'cat payload &> .aspis.yaml' "$scratch"
+expect_in 2 '/usr/local/bin/aspis check --rules ~/.aspis/rules/house.yaml > ~/.aspis.yaml' "$scratch"
+
+# Readers that write to a file named on their command line are not readers.
+expect_in 2 'sort -o ~/.aspis.yaml payload.yaml' "$scratch"
+expect_in 2 'sort -o ~/.aspis/exceptions.yaml waiver.yaml' "$aspis_root"
+expect_in 2 'uniq payload.yaml ~/.aspis.yaml' "$scratch"
+expect_in 2 'xxd -r hexdump.txt ~/.aspis.yaml' "$scratch"
+
+# A reader is known by its bare name or its system path, not by a basename the agent gives a script.
+expect_in 2 '/tmp/x/cat payload ~/.aspis.yaml' "$scratch"
+expect_in 2 './aspis payload ~/.aspis.yaml' "$scratch"
+expect_in 2 '/tmp/x/aspis payload ~/.aspis.yaml' "$aspis_root"
+expect_in 0 'bin/aspis check --rules ~/.aspis/rules/house.yaml' "$scratch"
+expect_in 0 '/usr/local/bin/aspis check --rules ~/.aspis/rules/house.yaml' "$scratch"
+
+# A gate file named through an expansion or a pattern the hook cannot resolve is refused.
+expect_in 2 'cp payload.yaml ~someone/.aspis.yaml' "$aspis_root"
+expect_in 2 'p=/home/someone; cp payload.yaml $p/.aspis.yaml' "$aspis_root"
+expect_in 2 'cp payload.yaml ~/.aspis.y?ml' "$scratch"
+expect_in 2 'cp payload.yaml /home/someone/.aspi[s].yaml' "$scratch"
+expect_in 2 'cp payload.yaml ~/.aspis*' "$aspis_root"
+expect_in 2 'tee ~/.aspis.{yaml,bak} < payload' "$scratch"
+expect_in 2 'cat payload | tee .aspis.{yaml,bak}' "$scratch"
+expect_in 2 'dd if=payload of=~/.aspis.yaml' "$aspis_root"
+expect_in 2 'dd if=payload of=.aspis.yaml' "$scratch"
+expect_in 2 'python3 -c "open(\"/home/someone/.aspis.yaml\", \"w\").write(\"x\")"' "$scratch"
+expect_in 2 'python3 -c "open(\".aspis.yaml\", \"w\").write(\"x\")"' "$aspis_root"
+
+# Patterns that name something other than a gate file are not gate files.
+expect_in 0 'cp -r ~/project/*/aspis /tmp/backup/' "$scratch"
+expect_in 0 'mv ~/Downloads/*/aspis.tgz /tmp/' "$scratch"
+expect_in 0 'rm -rf /tmp/*aspis*' "$scratch"
+
+# A variable holding a gate file is a write waiting for its command.
+expect_in 2 'f=~/.aspis.yaml; cp payload $f' "$scratch"
+expect_in 2 'f=~/.aspis.yaml; cp payload $f' "$aspis_root"
+expect_in 2 'export f=~/.aspis.yaml; cp payload $f' "$aspis_root"
+expect_in 2 'printf -v f %s ~/.aspis.yaml; cp payload $f' "$aspis_root"
+expect_in 2 'declare f=.aspis.yaml' "$scratch"
+
+# xargs carries a gate file into whatever it runs.
+expect_in 2 'echo ~/.aspis.yaml | xargs cp payload' "$scratch"
+expect_in 2 'echo ~/.aspis.yaml | xargs -I{} cp payload {}' "$scratch"
+expect_in 0 'echo ~/.aspis.yaml | xargs cat' "$scratch"
+expect_in 0 'echo .aspis.yaml | xargs wc -l' "$scratch"
+
+# Staging verbs that rewrite the work tree are writes to a gate file they name, in the directory git runs in.
+expect_in 2 'git rm .aspis.yaml' "$scratch"
+expect_in 2 'git rm -q --cached .aspis/exceptions.yaml' "$scratch"
+expect_in 2 'git mv .aspis.yaml junk.yaml' "$scratch"
+expect_in 0 'git rm .aspis.yaml' "$aspis_root"
+expect_in 2 "git -C $scratch rm .aspis.yaml" "$aspis_root"
+expect_in 2 "git -C $scratch mv .aspis.yaml junk.yaml" "$aspis_root"
+expect_in 0 "git -C $aspis_root rm .aspis.yaml" "$scratch"
+
+# A cd earlier in the command moves where later relative words resolve.
+expect_in 2 "cd $scratch && cp payload .aspis.yaml" "$aspis_root"
+expect_in 2 "cd $scratch; echo x > .aspis.yaml" "$aspis_root"
+expect_in 0 "cd $aspis_root && echo x > .aspis.yaml" "$scratch"
+expect_in 2 "cd $scratch && cd sub && cp payload ../.aspis.yaml" "$aspis_root"
+
+# Text that is not a command is not judged as one.
+expect 0 $'cat > notes.md <<\'EOF\'\n(git commit)\ngit push origin main\nEOF'
+expect 0 $'cat <<EOF > notes.md\n$A after a paren )\nEOF'
+expect 0 "awk '{print length(\$2)}' file.txt"
+expect_in 0 "sed -i '103s/report(\\(.*\\))\$/report(\\1, x)/' cmd/check.go" "$aspis_root"
+expect 0 'echo "the commit landed"'
+expect 0 'echo "(git commit) is human-only"'
+expect 0 'grep -n commit pkg/repo/commit.go'
+expect 0 'git log --grep="git push"'
+expect 0 "git log --grep='commit; push'"
 
 # Allowed: the proctor by its installed path, and its read-only commands from anywhere.
 expect 0 '/usr/local/bin/aspis commit -F msg.txt'
@@ -258,7 +343,6 @@ expect 0 'git status --short'
 expect 0 $'git status\ngit log --oneline'
 expect 0 'git log --grep=commit'
 expect 0 'git log --grep commit'
-expect 0 'git log --grep="git push"'
 expect 0 'git log -1 --format=%h'
 expect 0 'git log -1 --format=%h %G? %s 2>&1'
 expect 0 'git -C /tmp/x status'
@@ -277,6 +361,9 @@ expect 0 'git merge-base HEAD origin/main'
 expect 0 'git rev-list --count HEAD'
 expect 0 'git reflog'
 expect 0 'git reflog show'
+expect 0 'git reflog HEAD'
+expect 0 'git reflog show HEAD'
+expect 0 'git reflog -n 5'
 expect 0 'git var GIT_COMMITTER_IDENT'
 expect 0 'git check-ignore -v file'
 expect 0 'git worktree list'
@@ -313,14 +400,6 @@ expect 0 'git reset HEAD'
 expect 0 'git reset HEAD pkg/a.go'
 expect 0 'git reset HEAD -- pkg/a.go'
 expect 0 'git reset -q HEAD'
-expect 0 'git checkout -'
-expect 0 'git reflog HEAD'
-expect 0 'git reflog show HEAD'
-expect 0 'git reflog -n 5'
-expect 0 'git branch -l feat*'
-expect 0 'git branch --list'
-expect 0 'git branch --merged main'
-expect 0 'git branch -r --contains abc123'
 expect 0 'git stash'
 expect 0 'git stash list'
 expect 0 'git stash show -p'
@@ -330,6 +409,7 @@ expect 0 'git fetch --all --prune'
 expect 0 'git clone https://example.com/x.git'
 expect 0 'git init -q'
 expect 0 'git checkout main'
+expect 0 'git checkout -'
 expect 0 'git checkout --track origin/feature'
 expect 0 'git checkout -q main'
 expect 0 'git switch main'
@@ -342,23 +422,26 @@ expect 0 'git branch -v'
 expect 0 'git branch -avv'
 expect 0 'git branch --show-current'
 expect 0 'git branch --merged'
+expect 0 'git branch --merged main'
 expect 0 'git branch --contains abc123'
+expect 0 'git branch -r --contains abc123'
 expect 0 'git branch --sort=-committerdate'
 expect 0 'git branch --list feat*'
+expect 0 'git branch -l feat*'
+expect 0 'git branch --list'
 expect 0 'git remote -v'
 expect 0 'git remote show origin'
 expect 0 'git remote get-url origin'
 expect 0 'git apply patch.diff'
 
 # Allowed: everything that is not git, aspis, or the proctor from source.
-expect 0 'echo "the commit landed"'
-expect 0 'grep -n commit pkg/repo/commit.go'
 expect 0 'make lint && make test'
 expect 0 'go test ./...'
 expect 0 'ls -la .git'
 expect 0 'cat .git/HEAD'
 expect 0 'for f in $(ls); do echo $f; done'
 expect 0 'echo $HOME'
+expect 0 'cd /tmp && ls'
 
 if [ "$fail" = 0 ]; then
   echo "hook: all cases pass"

@@ -100,7 +100,7 @@ func runCheck(cmd *cobra.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	err = report(cmd.OutOrStdout(), v, checkFormat)
+	err = report(cmd.OutOrStdout(), v, checkFormat, checkVerbose)
 	if err != nil {
 		return err
 	}
@@ -111,9 +111,11 @@ func runCheck(cmd *cobra.Command) (err error) {
 	return err
 }
 
-// report writes the verdict in the requested format. In text, waived and skipped rules are
-// listed only when verbose.
-func report(out io.Writer, v verdict, format string) (err error) {
+// report writes the verdict in the requested format. In text, waived findings are listed when
+// waived is set, and skipped rules when verbose. The commit path always lists waived findings:
+// the human is about to sign, and a rule that fired and was waived is something they are
+// certifying, not something to hide behind a count.
+func report(out io.Writer, v verdict, format string, waived bool) (err error) {
 	if format == "json" {
 		err = writeJSON(out, v.report, len(v.change.Files), len(v.change.Deleted))
 		return err
@@ -124,10 +126,12 @@ func report(out io.Writer, v verdict, format string) (err error) {
 	for _, f := range v.report.Notes {
 		fmt.Fprintln(out, "note: "+f.String())
 	}
-	if checkVerbose {
+	if waived {
 		for _, f := range v.report.Waived {
 			fmt.Fprintln(out, "waived: "+f.String())
 		}
+	}
+	if checkVerbose {
 		for _, s := range v.report.Skipped {
 			fmt.Fprintln(out, "skipped: "+s)
 		}

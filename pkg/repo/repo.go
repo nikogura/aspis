@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,8 +80,11 @@ type Change struct {
 	// branch. The judged tree is a snapshot of the whole index against that HEAD; committed
 	// onto any other parent it would also undo whatever that parent changed, which is a
 	// difference no rule saw. Commit refuses a HEAD that has moved.
-	Head     string
-	contents map[string][]byte
+	Head string
+	// StandingGates are the gates the human's standing configuration enabled, so that a
+	// refusal caused by one of them can name where it came from.
+	StandingGates []string
+	contents      map[string][]byte
 }
 
 // ErrNotRepository is returned, wrapped, when root is not inside a git work tree.
@@ -165,6 +169,7 @@ func (c *Change) configure(ctx context.Context) (err error) {
 	for _, e := range cfg.Enabled {
 		c.Enabled[e] = true
 	}
+	c.StandingGates = home.Enabled
 	c.Ecosystems = detectEcosystems(c.Root)
 	for _, e := range cfg.Ecosystems {
 		c.Ecosystems[e] = true
@@ -173,26 +178,19 @@ func (c *Change) configure(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	var standing []Exception
-	standing, err = loadUserExceptions()
-	if err != nil {
-		return err
-	}
-	c.Exceptions = append(c.Exceptions, standing...)
+	err = refuseUserExceptions()
 	return err
 }
 
-// merge lays the repository's configuration over the user's standing one. Enabled gates and
-// ecosystems are the union: either scope may ask for more scrutiny. The oracle is the
-// repository's when it names one, since a user's make lint means nothing in a site built with
-// npm, and the user's when the repository names none.
+// merge lays the repository's configuration over the user's standing one. The standing scope
+// may strengthen a judgement and never weaken one, because the author of a change can write
+// it, and only one thing in the configuration can do nothing but strengthen: an enabled gate
+// brings rules into force. An ecosystem does not, since a rule may be scoped out of an
+// ecosystem as well as into one, so ecosystems come from the repository alone, and the oracle
+// likewise. A standing ecosystem or oracle is refused when it is read, not ignored here.
 func (c Config) merge(user Config) (merged Config) {
 	merged = c
 	merged.Enabled = union(user.Enabled, c.Enabled)
-	merged.Ecosystems = union(user.Ecosystems, c.Ecosystems)
-	if len(merged.Checks) == 0 {
-		merged.Checks = user.Checks
-	}
 	return merged
 }
 
@@ -472,14 +470,21 @@ func parseExceptions(name string, data []byte) (list []Exception, err error) {
 	return list, err
 }
 
-// UserConfigFile and UserExceptionsFile are the human's standing configuration, relative to
-// their home directory. They are read on every repository, beneath the repository's own. There
-// is no HEAD to read them from, so their trust rests on custody: the Claude Code hook refuses
-// the agent every write to them, and the home directory is the human's.
-const (
-	UserConfigFile     = ".aspis.yaml"
-	UserExceptionsFile = ".aspis/exceptions.yaml"
-)
+// UserConfigFile is the human's standing configuration, relative to their home directory,
+// read on every repository beneath the repository's own. There is no HEAD to read it from, and
+// a root-owned file inside a home directory the user can write would still fail the ownership
+// walk, rightly, since it could be renamed aside. So the standing scope is trusted with
+// nothing that could weaken a judgement: it may enable gates, which only bring rules into
+// force, and nothing else. It may not name ecosystems, since a rule can be scoped out of one;
+// it may not choose the oracle; it may not waive a rule. Those come from the repository's
+// committed files. Standing waivers across every repository would belong in a root-owned file
+// under /etc/aspis held to the ownership test; that is not built, and the home file is refused
+// the role.
+const UserConfigFile = ".aspis.yaml"
+
+// UserExceptionsFile is where a standing waivers file would sit. Its presence is refused by
+// name, so that a waiver written there is never silently ignored either.
+const UserExceptionsFile = ".aspis/exceptions.yaml"
 
 // userHome is the directory the standing configuration is read under. Empty means the invoking
 // user's home as the password database records it, never as HOME says, since the environment is
@@ -493,29 +498,43 @@ func SetUserHome(path string) {
 	userHome = path
 }
 
-func homeDir() (home string, err error) {
+// ErrNoHome is returned, wrapped, when the invoking user has no entry in the password database
+// this binary can read. It is built without cgo, so the lookup reads /etc/passwd and not the
+// name service, and a user known only to a directory service is absent from it.
+var ErrNoHome = errors.New("the invoking user is not in the password database")
+
+// HomeDir is the invoking user's home directory as the password database records it. The
+// lookup is by uid and has no fallback: user.Current would read HOME when the uid is absent,
+// and HOME is the author's to set.
+func HomeDir() (home string, err error) {
 	home = userHome
 	if home != "" {
 		return home, err
 	}
 	var u *user.User
-	u, err = user.Current()
+	u, err = user.LookupId(strconv.Itoa(os.Getuid()))
 	if err != nil {
-		err = fmt.Errorf("failed to locate the home directory: %w", err)
+		err = fmt.Errorf("%w: %w", ErrNoHome, err)
 		return home, err
 	}
 	home = u.HomeDir
 	return home, err
 }
 
-// userFile reads one standing-configuration file. Absence is an answer, not an error.
+// userFile reads one standing-configuration file. Absence is an answer, not an error. A
+// symbolic link is refused: a link planted once would hand the scope to whatever it points at
+// for good, and the file is read without an ownership test, so it is read as itself or not at
+// all. Anything but a regular file is refused for the same reason, and because a named pipe
+// in its place would hold every judgement open forever.
 func userFile(name string) (data []byte, present bool, err error) {
 	var home string
-	home, err = homeDir()
+	home, err = HomeDir()
 	if err != nil {
 		return data, present, err
 	}
-	data, err = os.ReadFile(filepath.Join(home, name)) //nolint:gosec // the home directory is the invoking user's by construction
+	path := filepath.Join(home, name)
+	var info os.FileInfo
+	info, err = os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 		return data, present, err
@@ -524,14 +543,33 @@ func userFile(name string) (data []byte, present bool, err error) {
 		err = fmt.Errorf("failed to read ~/%s: %w", name, err)
 		return data, present, err
 	}
+	if !info.Mode().IsRegular() {
+		err = fmt.Errorf("~/%s is not a regular file and is refused; the standing configuration is read as itself or not at all", name)
+		return data, present, err
+	}
+	data, err = os.ReadFile(path) //nolint:gosec // the home directory is the invoking user's by construction
+	if err != nil {
+		err = fmt.Errorf("failed to read ~/%s: %w", name, err)
+		return data, present, err
+	}
 	present = true
 	return data, present, err
 }
 
+// loadUserConfig reads the standing configuration and refuses every part of it that could
+// weaken a judgement: an oracle, and ecosystems, since a rule may be scoped out of one. Only
+// enabled gates remain, and a gate can only bring rules into force. A user absent from the
+// password database has no standing configuration: the scope can only strengthen, so reading
+// none loses nothing a judgement rests on, and the absence is reported to the human rather
+// than guessed around through HOME.
 func loadUserConfig() (cfg Config, err error) {
 	var data []byte
 	var present bool
 	data, present, err = userFile(UserConfigFile)
+	if errors.Is(err, ErrNoHome) {
+		err = nil
+		return cfg, err
+	}
 	if err != nil || !present {
 		return cfg, err
 	}
@@ -540,18 +578,49 @@ func loadUserConfig() (cfg Config, err error) {
 		err = fmt.Errorf("failed to decode ~/%s: %w", UserConfigFile, err)
 		return cfg, err
 	}
+	if len(cfg.Checks) > 0 {
+		err = fmt.Errorf("~/%s names an oracle; the standing configuration may only enable gates, and the oracle comes from the repository's committed %s", UserConfigFile, ConfigFile)
+		return cfg, err
+	}
+	if len(cfg.Ecosystems) > 0 {
+		err = fmt.Errorf("~/%s names ecosystems; the standing configuration may only enable gates, since a rule can be scoped out of an ecosystem, and ecosystems come from the repository's committed %s", UserConfigFile, ConfigFile)
+		return cfg, err
+	}
 	return cfg, err
 }
 
-func loadUserExceptions() (list []Exception, err error) {
-	var data []byte
-	var present bool
-	data, present, err = userFile(UserExceptionsFile)
-	if err != nil || !present {
-		return list, err
+// StandingSource names where the standing configuration was read from, for the commit preview:
+// the file, its absence, or the reason it could not be looked for.
+func StandingSource() (source string) {
+	home, err := HomeDir()
+	if err != nil {
+		source = "not read: " + err.Error()
+		return source
 	}
-	list, err = parseExceptions("~/"+UserExceptionsFile, data)
-	return list, err
+	path := filepath.Join(home, UserConfigFile)
+	_, statErr := os.Lstat(path)
+	if statErr != nil {
+		source = "none (~/" + UserConfigFile + " absent)"
+		return source
+	}
+	source = "~/" + UserConfigFile
+	return source
+}
+
+// refuseUserExceptions refuses a standing waivers file by name rather than ignoring it, so a
+// waiver written where it has no force is never mistaken for one that has.
+func refuseUserExceptions() (err error) {
+	var present bool
+	_, present, err = userFile(UserExceptionsFile)
+	if errors.Is(err, ErrNoHome) {
+		err = nil
+		return err
+	}
+	if err != nil || !present {
+		return err
+	}
+	err = fmt.Errorf("~/%s is not honoured; a waiver comes only from the repository's committed %s, where a human recorded it", UserExceptionsFile, ExceptionsFile)
+	return err
 }
 
 // detectEcosystems reads the markers each ecosystem leaves at the root of a repository.

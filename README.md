@@ -126,16 +126,27 @@ checks:                     # the repository's own oracle; every command must ex
 A repository that configures no checks falls back to `make lint` and `make test` when it has a Makefile,
 and is refused when it has neither: a check that is not run is a comment. Waivers live in
 `.aspis/exceptions.yaml`, each with a rule, an optional path glob, a reason, and an optional expiry. Waived
-findings are reported, never hidden.
+findings are reported, never hidden: `check` lists them with `--verbose`, and `commit` lists them always,
+since a rule that fired and was waived is something the human is about to certify.
 
-The human's standing configuration lives in `~/.aspis.yaml` and `~/.aspis/exceptions.yaml`, with the same
-shapes, and is read on every repository beneath the repository's own. Enabled gates and ecosystems are the
-union of the two scopes, since either may ask for more scrutiny; waivers are joined, each still expiring;
-and the oracle is the repository's when it names one, the standing one when it does not, because a user's
-`make lint` means nothing in a site built with npm. There is no HEAD to read the home scope from. Its trust
-rests on custody instead: the Claude Code hook refuses the agent every write to those files, and the home
-directory is the human's. Rule sets kept under `~/.aspis/rules/` are usable with `check --rules` and never
-by `commit`, which reads only the installed set.
+The human's standing configuration lives in `~/.aspis.yaml`, with the same shape, and is read on every
+repository beneath the repository's own. It may strengthen a judgement and never weaken one, because the
+author of a change can write the home directory, and only one thing in the configuration can do nothing
+but strengthen: an enabled gate brings rules into force. So enabled gates are the union of the two scopes
+and nothing else crosses. Ecosystems come from the repository alone, since a rule can be scoped out of an
+ecosystem as well as into one; the oracle and the waivers come only from the repository's committed files.
+A `checks:` or `ecosystems:` entry in the standing file is refused by name, and so is a
+`~/.aspis/exceptions.yaml`, rather than ignored; anything in place of the file that is not a regular file,
+a symbolic link or a named pipe, is refused as well. The home directory is the one the password database
+records for the uid, looked up by id with no fallback to `HOME`, which is the author's to set; a user the
+binary cannot find there, as on a host that resolves users through a directory service, has no standing
+configuration, and the commit preview says so. There is no HEAD to read the home scope from, and a
+root-owned file inside a home the user can write would still fail the ownership walk, rightly, since it
+could be renamed aside; so the scope is trusted with nothing that could weaken a judgement, and the Claude
+Code hook's refusal of the agent's writes to it is hygiene, not a wall. Standing waivers across every
+repository would belong in a root-owned file under `/etc/aspis` held to the ownership test; that is not
+built. Rule sets kept under `~/.aspis/rules/` are usable with `check --rules` and never by `commit`, which
+reads only the installed set.
 
 Fixtures that look like secrets, such as a test that proves the secrets rule fires, are generated at run time,
 not checked in. Keys are cheap. The secrets rule carries no inline allow marker, since the author of a change
@@ -257,9 +268,11 @@ agent runs as, and every piece of the gate sits on the far side of it:
   build input a repository relies on; the refusal is the honest form.
 - **The configuration is tested before it is read.** Nothing in `/etc/aspis/config.yaml` is believed, and no
   program it names runs, until the file itself has passed the ownership test.
-- **The Claude Code hook** in `scripts/claude-code-hook.sh` is an allowlist. The command text is normalized
-  the way the shell normalizes it, split into the simple commands the shell would run, and every one is
-  judged. A git invocation anywhere in a simple command, by any path and through any wrapper, names one
+- **The Claude Code hook** in `scripts/claude-code-hook.sh` is an allowlist. The command text is split into
+  the simple commands the shell would run, the way the shell reads it: separators and substitutions end a
+  command only where they are unquoted, quotes are removed from what they wrap, a continuation joins its
+  fragments, and a here-document's body is text, not commands. Every simple command is judged. A git
+  invocation anywhere in one, by any path and through any wrapper, names one
   verb, and the verb must be on the list of reads and staging operations; anything else is refused, `commit`
   and `push` and every plumbing verb and every verb git has not grown yet. A few listed verbs carry their own
   allowed flags, so `branch --merged` passes and `branch -f` does not, `restore --staged` passes and
@@ -271,9 +284,17 @@ agent runs as, and every piece of the gate sits on the far side of it:
   is refused, not waved through. It allows `commit` only as `/usr/local/bin/aspis commit` by absolute path:
   not through `PATH`, not from a binary in a writable tree, not from source. It also guards the gate's own
   files: a write to `.aspis.yaml` or `.aspis/` outside the aspis repository, or to `~/.aspis.yaml` or
-  `~/.aspis/` anywhere, is refused whether it comes through a file tool or a shell command, and a shell
-  command that names one of those files is a read only when its program is a known reader and nothing is
-  redirected. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
+  `~/.aspis/` anywhere, is refused whether it comes through a file tool or a shell command. A gate file is
+  written when a redirection targets it, when a program that is not a known reader names it, when `git rm`
+  or `git mv` names it, when an assignment holds it for a later command, or when `xargs` carries it into a
+  program that is not a reader; a reader is known by its bare name or its system path, never by a basename
+  the agent can give a script, and `aspis` reads only as the installed binary or the tree's own build. A
+  `cd` earlier in the command moves the directory later relative names resolve against, and `git -C` names
+  the directory its own words do. A gate file named in a form the hook cannot resolve, another user's tilde,
+  a variable, a glob, a brace expansion, or punctuation glued to the path, is refused outright rather than
+  guessed at. A write the command does not name, a patch applied or a program writing where its arguments
+  do not say, is outside the hook's sight and inside the proctor's: a repository's gate files changed in
+  the work tree refuse the run, and the standing configuration is trusted with nothing a write could weaken. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
   `settings` file that registers it for Bash and for the file-writing tools; managed settings override
   `~/.claude`, which the agent can write. It is a tripwire, and it states what it cannot see: an
   alias or function defined earlier, a script run by name, a here-document fed to a shell, or a program that

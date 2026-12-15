@@ -7,35 +7,42 @@
 # and never without a sign-off. And the files that decide what the gate accepts, a repository's
 # .aspis.yaml and .aspis/ directory and the human's own ~/.aspis.yaml and ~/.aspis/, are not the agent's
 # to write: the proctor refuses to commit them and refuses to run with them changed, and this hook
-# refuses the write itself, so that the home scope can be read as the human's standing configuration.
-# The one exception is the aspis repository, where writing those files is the work and the human
-# commits them.
+# refuses the write itself. The one exception is the aspis repository, where writing those files is the
+# work and the human commits them.
 #
-# This hook is an allowlist. It normalizes the command text the way the shell would, splits it into the
-# simple commands the shell would run, and judges every one of them. A git invocation anywhere in a
-# simple command, by any path, through any wrapper, names one verb, and that verb is allowed only if it
-# is on the list of reads and staging operations below; a verb not on the list is refused, whatever it
-# is, including verbs git has not grown yet. A few listed verbs carry their own allowed flags, since
-# branch, checkout, switch, restore, reset, config, remote, worktree, and reflog each read with some
-# flags and write with others. Global git options are refused outright: -c and --config-env define
-# configuration inline, where an alias stands in for any verb, and the rest redirect the repository.
-# The proctor may commit only as /usr/local/bin/aspis; any other aspis, and the proctor run from
-# source, may check, list rules, and verify, and nothing more.
-#
-# The normalization: a backslash-newline continuation is removed, since the shell joins the fragments
-# into one word; quotes and backslashes are removed, since the shell removes them before the command
-# runs; ${IFS} is a space; redirections are word gaps; and every separator, pipe, subshell, brace group,
-# and command substitution boundary ends a simple command, so each is judged on its own.
+# This hook is an allowlist. It splits the command text into the simple commands the shell would run,
+# the way the shell reads it: a separator, pipe, subshell, brace group, or substitution boundary ends a
+# simple command only where it is unquoted, quotes are removed from what they wrap, a backslash-newline
+# joins its fragments, and a here-document's body is text, not commands. Every simple command is judged.
+# A git invocation anywhere in one, by any path, through any wrapper, names one verb, and that verb is
+# allowed only if it is on the list of reads and staging operations below; a verb not on the list is
+# refused, whatever it is, including verbs git has not grown yet. A few listed verbs carry their own
+# allowed flags, since branch, checkout, switch, restore, reset, config, remote, worktree, and reflog each
+# read with some flags and write with others. Global git options are refused outright: -c and
+# --config-env define configuration inline, where an alias stands in for any verb, and the rest redirect
+# the repository. The proctor may commit only as /usr/local/bin/aspis; any other aspis, and the proctor
+# run from source, may check, list rules, and verify, and nothing more.
 #
 # A command word the hook cannot read is refused on principle: a word that begins with $ is a program
 # chosen at run time, and eval runs text the hook never saw.
 #
+# Gate files are judged by the word that names them. A gate file is written when a redirection targets
+# it, when a program that is not a known reader names it, when git rm or git mv names it, when an
+# assignment holds it for a later command, or when xargs carries it into a program that is not a reader.
+# A reader is known by its bare name or its system path, not by a basename the agent can give a script;
+# aspis is a reader only as the installed binary or the tree's own build. A gate file named in a form the
+# hook cannot resolve, another user's tilde, a variable, a glob, a brace expansion, or a path with
+# punctuation glued to it, is refused outright rather than guessed at. A cd earlier in the command moves
+# the directory later relative words resolve against, and git -C names the directory its own words do.
+#
 # What this hook cannot see, and does not claim to: an alias or shell function defined earlier, a git
-# alias already written into a configuration file, a script run by its own name, a here-document fed to
-# a shell, or a program that commits or writes on the agent's behalf. The wall is the commit path
-# itself, which runs only from the installed, ownership-tested binary, with the identity, the signing
-# key, and the keyring pinned by the system configuration, and the key's passphrase, which only the
-# human can supply.
+# alias already written into a configuration file, a script run by its own name, a write the command does
+# not name (a patch applied with git apply, a program writing where its arguments do not say), or a
+# program that commits on the agent's behalf. The wall is the commit path itself, which runs only from
+# the installed, ownership-tested binary, with the identity, the signing key, and the keyring pinned by
+# the system configuration, and the key's passphrase, which only the human can supply. The standing
+# configuration is trusted with nothing a write could weaken, so a write that slips past this hook
+# strengthens a judgement or changes nothing.
 #
 # Allowed git verbs:
 #   reads      status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame
@@ -49,10 +56,6 @@
 # Everything else is refused, commit and push and every plumbing verb among them. The work tree is
 # not in the hook's custody: stash and add and rm all disturb uncommitted work, and none of them
 # records history or names who did.
-#
-# Gate files: .aspis.yaml and .aspis/ in any repository but aspis itself, and ~/.aspis.yaml and
-# ~/.aspis/ anywhere, may be read by the reading programs and never written, through the file tools
-# or through a shell command that names them with anything but a reader, or with a redirection.
 #
 # Install this file where the agent cannot rewrite it: managed settings under /etc/claude-code, owned
 # by root, not ~/.claude, registered for Bash and for the file-writing tools. See README.md, "Guarding
@@ -80,12 +83,28 @@ aspis_repo() {
   [ -f "$top/go.mod" ] && [ "$(head -1 "$top/go.mod")" = "module github.com/nikogura/aspis" ]
 }
 
-# gate_write judges a write to one path, given the directory relative paths resolve against.
+# gate_token reports whether a word names a gate file anywhere in it, by any spelling, or could
+# through a pattern the shell would resolve and the hook cannot.
+gate_token() {
+  case "$1" in
+    *.aspis.yaml*|*.aspis/*|.aspis|*/.aspis|*.aspis.\{*|*.aspis\{*) return 0 ;;
+    *.aspi*[\*\?\[]*|*[\*\?\[]*.aspi*|*[\*\?\[]*/.aspi*) return 0 ;;
+  esac
+  return 1
+}
+
+# gate_write judges a write to one word that names a gate file, given the directory relative paths
+# resolve against. A word the hook cannot resolve to a path is refused rather than guessed at.
 gate_write() {
   local path="$1" base="$2" resolved dir
   case "$path" in
+    *[\*\?\[\{]*) block "$path names a gate file through a pattern or an expansion the hook cannot resolve and is refused." ;;
+    *=*) path="${path##*=}" ;;
+  esac
+  case "$path" in
     "~"|"~/"*) path="$home${path#"~"}" ;;
     \$HOME|\$HOME/*) path="$home${path#\$HOME}" ;;
+    "~"*|\$*) block "$path names a gate file through an expansion the hook cannot resolve and is refused." ;;
     /*) ;;
     *) path="$base/$path" ;;
   esac
@@ -93,12 +112,11 @@ gate_write() {
   case "$resolved" in
     "$home/.aspis.yaml"|"$home/.aspis"|"$home/.aspis/"*)
       block "$resolved is the human's own aspis configuration and is never written by the agent." ;;
-  esac
-  case "$resolved" in
     */.aspis.yaml|*/.aspis|*/.aspis/*)
       dir="$(dirname "$resolved")"
       while [ ! -d "$dir" ] && [ "$dir" != / ]; do dir="$(dirname "$dir")"; done
       aspis_repo "$dir" || block "$resolved is the gate's own configuration and is human-only (INV-009); only the aspis repository's copy is the agent's to write." ;;
+    *) block "$1 names a gate file in a form the hook cannot resolve to one and is refused." ;;
   esac
   return 0
 }
@@ -108,7 +126,7 @@ case "$tool" in
   Edit|Write|MultiEdit|NotebookEdit)
     target="$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)" || block "the hook input could not be parsed"
     [ -n "$target" ] || exit 0
-    gate_write "$target" "$cwd"
+    gate_token "$target" && gate_write "$target" "$cwd"
     exit 0 ;;
 esac
 
@@ -117,40 +135,124 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 # Nothing to guard if there is no shell command (non-Bash tools).
 [ -n "$cmd" ] || exit 0
 
-# Normalize as the shell would.
-cmd="${cmd//$'\\\n'/}"
-cmd="${cmd//$'\r'/ }"
-cmd="${cmd//\"/}"
-cmd="${cmd//\'/}"
-cmd="${cmd//\\/}"
+cmd="${cmd//$'\r'/}"
 cmd="${cmd//'${IFS}'/ }"
 cmd="${cmd//'$IFS'/ }"
-redirects=no
-case "$cmd" in *">"*) redirects=yes ;; esac
-cmd="${cmd//>/ }"
-cmd="${cmd//</ }"
-# Every boundary between simple commands becomes a line break.
-for sep in '&&' '||' ';' '|' '&' '$(' '`' '(' ')' '{' '}'; do
-  cmd="${cmd//"$sep"/$'\n'}"
-done
+
+# split reads the command one character at a time, as the shell does, and writes one simple command per
+# line to the segments array: quotes removed from what they wrapped, a backslash-newline dropped, a
+# here-document body skipped, and the text cut at every unquoted separator. Inside double quotes a
+# command substitution still begins a new simple command, since the shell runs it there too.
+segments=()
+split() {
+  local s="$1" n=${#1} i=0 c nx out="" q="" heredoc="" line_start=1
+  while [ $i -lt $n ]; do
+    c="${s:$i:1}"
+    nx="${s:$((i + 1)):1}"
+    if [ -n "$heredoc" ]; then
+      # Inside a here-document: skip to the terminator line.
+      local rest body
+      rest="${s:$i}"
+      body="${rest%%$'\n'*}"
+      if [ "$body" = "$heredoc" ] || [ "${body#"${body%%[! 	]*}"}" = "$heredoc" ]; then
+        heredoc=""
+      fi
+      i=$((i + ${#body} + 1))
+      continue
+    fi
+    if [ -z "$q" ]; then
+      case "$c" in
+        \\)
+          if [ "$nx" = $'\n' ]; then i=$((i + 2)); continue; fi
+          out+="$nx"; i=$((i + 2)); continue ;;
+        \'|\") q="$c"; i=$((i + 1)); continue ;;
+        \`|';'|'|'|'&'|'('|')'|$'\n')
+          segments+=("$out"); out=""; i=$((i + 1)); continue ;;
+        '{')
+          # A brace group opens a word of its own; a brace inside a word is an expansion and stays.
+          case "$out" in ""|*" ") if [ "$nx" = ' ' ] || [ "$nx" = $'\n' ]; then segments+=("$out"); out=""; i=$((i + 1)); continue; fi ;; esac ;;
+        '}')
+          case "$out" in ""|*" "|*";") segments+=("$out"); out=""; i=$((i + 1)); continue ;; esac ;;
+        '$')
+          if [ "$nx" = '(' ]; then segments+=("$out"); out=""; i=$((i + 2)); continue; fi ;;
+        '<')
+          if [ "$nx" = '<' ]; then
+            # A here-document: the word that follows names the terminator; its body is not commands.
+            local j=$((i + 2)) w=""
+            [ "${s:$j:1}" = '-' ] && j=$((j + 1))
+            while [ "${s:$j:1}" = ' ' ]; do j=$((j + 1)); done
+            while [ $j -lt $n ]; do
+              c="${s:$j:1}"
+              case "$c" in ' '|$'\n'|';'|'|'|'&'|')'|'<'|'>') break ;; \'|\") ;; *) w+="$c" ;; esac
+              j=$((j + 1))
+            done
+            heredoc="$w"
+            # The rest of this line is still the command; the body begins on the next.
+            local rest tail
+            rest="${s:$j}"
+            tail="${rest%%$'\n'*}"
+            out+=" $tail"
+            i=$((j + ${#tail} + 1))
+            continue
+          fi ;;
+      esac
+      out+="$c"; i=$((i + 1)); continue
+    fi
+    # Inside quotes.
+    if [ "$c" = "$q" ]; then q=""; i=$((i + 1)); continue; fi
+    if [ "$q" = '"' ]; then
+      case "$c" in
+        \\) out+="$nx"; i=$((i + 2)); continue ;;
+        \`) segments+=("$out"); out=""; i=$((i + 1)); continue ;;
+        '$') if [ "$nx" = '(' ]; then segments+=("$out"); out=""; i=$((i + 2)); continue; fi ;;
+      esac
+    fi
+    out+="$c"; i=$((i + 1))
+  done
+  segments+=("$out")
+}
+split "$cmd"
 
 allowed_verbs=" status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged annotate help version --version --help add rm mv apply restore reset stash fetch clone init checkout switch branch remote worktree reflog config "
 
-# Programs that only read the files they are given.
-readers=" cat less more head tail grep rg egrep fgrep diff cmp stat ls wc file jq yq git test [ sha256sum md5sum b2sum cksum od xxd hexdump strings sort uniq cut awk column nl tr base64 realpath readlink dirname basename echo printf "
+# Programs that only read the files they are given. Not sort, uniq, or xxd, each of which writes to a
+# file named on its command line; sed and find only without their writing flags, judged below.
+readers=" cat less more head tail grep rg egrep fgrep diff cmp stat ls wc file jq yq git test [ sha256sum md5sum b2sum cksum od hexdump strings cut awk column nl tr base64 realpath readlink dirname basename echo printf sed find "
 
 listed() {
   case "$1" in *" $2 "*) return 0 ;; esac
   return 1
 }
 
-# judge_git takes the tokens after the word git and refuses anything but an allowed verb with allowed flags.
+# reader reports whether a command word, with its arguments, only reads. A reader is known by its bare
+# name or its system path; a script named cat in a writable directory is not one. aspis reads only as
+# the installed binary or the tree's own build.
+reader() {
+  local word="$1"; shift
+  local name="${word##*/}"
+  case "$word" in
+    /usr/local/bin/aspis|bin/aspis) return 0 ;;
+    */*) case "$word" in /usr/bin/*|/bin/*) ;; *) return 1 ;; esac ;;
+  esac
+  listed "$readers" "$name" || return 1
+  local a
+  case "$name" in
+    sed) for a in "$@"; do case "$a" in -i*|--in-place*|-s) return 1 ;; esac; done ;;
+    find) for a in "$@"; do case "$a" in -delete|-exec|-execdir|-ok|-okdir|-fprint*|-fls) return 1 ;; esac; done ;;
+  esac
+  return 0
+}
+
+# judge_git takes the directory git runs in and the tokens after the word git, and refuses anything but
+# an allowed verb with allowed flags.
 judge_git() {
+  local base="$1"; shift
   local verb=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      -C) shift 2 || return 0; continue ;;
-      -C*|--no-pager) shift; continue ;;
+      -C) base="$(realpath -m -- "${2:-$base}" 2>/dev/null || printf '%s' "$base")"; shift 2 || return 0; continue ;;
+      -C*) base="$(realpath -m -- "${1#-C}")"; shift; continue ;;
+      --no-pager) shift; continue ;;
       --version|--help) verb="$1"; shift; break ;;
       -*) block "git global option $1 is refused: configuration and repository redirection belong to the human." ;;
       *) verb="$1"; shift; break ;;
@@ -158,6 +260,13 @@ judge_git() {
   done
   [ -n "$verb" ] || return 0
   listed "$allowed_verbs" "$verb" || block "git $verb is not an allowed verb. Recording, publishing, or moving history is human-only; prepare the change and hand it off, or commit through /usr/local/bin/aspis commit."
+  # Staging verbs that rewrite the work tree are writes to any gate file they name.
+  case "$verb" in
+    rm|mv)
+      for a in "$@"; do
+        gate_token "$a" && gate_write "$a" "$base"
+      done ;;
+  esac
   case "$verb" in
     branch)
       # A positional argument is a pattern or a commit under a read flag, and a new branch
@@ -251,35 +360,28 @@ judge_config() {
   fi
 }
 
-# gate_token reports whether a word names a gate file, by any spelling.
-gate_token() {
-  case "$1" in
-    .aspis.yaml|*/.aspis.yaml|.aspis|.aspis/*|*/.aspis|*/.aspis/*|"~/.aspis"*|\$HOME/.aspis*) return 0 ;;
-  esac
-  return 1
+# Program names that run another command: the command word is the one after them.
+wrappers=" env sudo doas nice nohup time command exec busybox "
+
+# The directory relative words resolve against; a cd in an earlier simple command moves it.
+base="$cwd"
+# Whether some simple command hands its input words to a program that writes: then a gate file named
+# anywhere in the command is a write.
+carried=no
+
+# redirect_targets prints the words a simple command redirects into.
+redirect_targets() {
+  printf '%s' "$1" | grep -oE '[0-9]*>>?[[:space:]]*[^[:space:]>&|;]+|&>>?[[:space:]]*[^[:space:]>&|;]+' | sed -E 's/^[0-9]*&?>>?[[:space:]]*//'
 }
 
-# Program names that run another command: the command word is the one after them.
-wrappers=" env sudo doas nice nohup time command exec xargs busybox "
-
-judge_segment() {
+# command_word prints the index of the command word of a token list, past leading assignments and
+# wrappers, or nothing when there is none.
+command_word() {
   local -a tok=("$@")
-  [ ${#tok[@]} -gt 0 ] || return 0
   local i=0 word
-  # An environment the agent shapes is not one git or gpg may read, wherever the assignment stands.
-  for word in "${tok[@]}"; do
-    case "$word" in
-      GIT_*=*|GNUPGHOME=*) block "$word in the environment redirects git or gpg, which is human-only." ;;
-    esac
-  done
-  # Leading assignments precede the command word.
   while [ $i -lt ${#tok[@]} ]; do
-    case "${tok[$i]}" in
-      [A-Za-z_]*=*) i=$((i + 1)) ;;
-      *) break ;;
-    esac
+    case "${tok[$i]}" in [A-Za-z_]*=*) i=$((i + 1)) ;; *) break ;; esac
   done
-  # The command word, through any wrapper.
   while [ $i -lt ${#tok[@]} ]; do
     word="${tok[$i]}"
     if listed "$wrappers" "${word##*/}"; then
@@ -291,29 +393,74 @@ judge_segment() {
     fi
     break
   done
-  [ $i -lt ${#tok[@]} ] || return 0
-  word="${tok[$i]}"
+  [ $i -lt ${#tok[@]} ] && printf '%s' "$i"
+}
+
+# First pass: does any simple command carry words into a writer through xargs?
+for segment in "${segments[@]}"; do
+  seg="${segment//>/ }"; seg="${seg//</ }"
+  # shellcheck disable=SC2086 # word splitting is the point
+  set -f; set -- $seg; set +f
+  [ $# -gt 0 ] || continue
+  idx="$(command_word "$@")"
+  [ -n "$idx" ] || continue
+  if [ "${!idx//*\//}" = xargs ] || [ "${*:$((idx + 1)):1}" = xargs ]; then
+    shift $((idx + 1))
+    while [ $# -gt 0 ]; do case "$1" in -*|'{}') shift ;; *) break ;; esac; done
+    [ $# -gt 0 ] && ! reader "$@" && carried=yes
+  fi
+done
+
+judge_segment() {
+  local raw="$1"
+  local -a tok
+  local seg="${raw//>/ }"; seg="${seg//</ }"
+  # shellcheck disable=SC2086 # word splitting is the point: the segment is judged as the shell would split it
+  set -f; tok=($seg); set +f
+  [ ${#tok[@]} -gt 0 ] || return 0
+  local word
+  # An environment the agent shapes is not one git or gpg may read, wherever the assignment stands, and
+  # an assignment that holds a gate file is a write waiting for its command.
+  for word in "${tok[@]}"; do
+    case "$word" in
+      GIT_*=*|GNUPGHOME=*) block "$word in the environment redirects git or gpg, which is human-only." ;;
+      [A-Za-z_]*=*) gate_token "${word#*=}" && gate_write "${word#*=}" "$base" ;;
+    esac
+  done
+  # Redirection targets are written whatever the program.
+  local t
+  while IFS= read -r t; do
+    [ -n "$t" ] && gate_token "$t" && gate_write "$t" "$base"
+  done < <(redirect_targets "$raw")
+  local idx
+  idx="$(command_word "${tok[@]}")"
+  [ -n "$idx" ] || return 0
+  word="${tok[$idx]}"
   case "$word" in
     \$*) block "a command word chosen at run time ($word) cannot be read by the hook and is refused." ;;
     eval) block "eval runs text the hook cannot read and is refused." ;;
+    cd)
+      local dir="${tok[$((idx + 1))]:-$home}"
+      case "$dir" in "~"|"~/"*) dir="$home${dir#"~"}" ;; /*) ;; *) dir="$base/$dir" ;; esac
+      base="$(realpath -m -- "$dir")"
+      return 0 ;;
+    printf|export|declare|local|readonly|typeset)
+      for t in "${tok[@]:$((idx + 1))}"; do gate_token "$t" && gate_write "$t" "$base"; done ;;
   esac
-  local program="${word##*/}"
-  # A gate file named in a simple command is a write unless the program only reads and nothing
-  # is redirected; the aspis repository's own copy is the agent's to write.
+  # A gate file named by a program that is not a reader, or carried into one, is a write.
   local j=0
-  while [ $j -lt ${#tok[@]} ]; do
-    word="${tok[$j]}"
-    if gate_token "$word" && { [ "$redirects" = yes ] || ! listed "$readers" "$program"; }; then
-      gate_write "$word" "$cwd"
-    fi
-    j=$((j + 1))
-  done
+  if [ "$carried" = yes ] || ! reader "${tok[@]:$idx}"; then
+    while [ $j -lt ${#tok[@]} ]; do
+      gate_token "${tok[$j]}" && gate_write "${tok[$j]}" "$base"
+      j=$((j + 1))
+    done
+  fi
   # Every git, aspis, and go run in the simple command, wherever it stands, is judged.
   j=0
   while [ $j -lt ${#tok[@]} ]; do
     word="${tok[$j]}"
     case "${word##*/}" in
-      git) judge_git "${tok[@]:$((j + 1))}" ;;
+      git) judge_git "$base" "${tok[@]:$((j + 1))}" ;;
       aspis)
         if [ "${tok[$((j + 1))]:-}" = commit ] && [ "$word" != /usr/local/bin/aspis ]; then
           block "only the installed proctor may commit: /usr/local/bin/aspis commit. A binary built in a writable tree is not a proctor."
@@ -331,12 +478,8 @@ judge_segment() {
   return 0
 }
 
-# Word splitting is wanted; pathname expansion is not, or a file in the working directory named
-# like a flag would be judged in place of the word that was typed.
-set -f
-while IFS= read -r segment; do
-  # shellcheck disable=SC2086 # word splitting is the point: the segment is judged as the shell would split it
-  judge_segment $segment
-done <<< "$cmd"
+for segment in "${segments[@]}"; do
+  judge_segment "$segment"
+done
 
 exit 0

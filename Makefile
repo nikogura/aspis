@@ -90,12 +90,18 @@ CLAUDE_ETC ?= /etc/claude-code
 install-hook:
 	install -d $(CLAUDE_ETC)/hooks
 	install -m 0755 scripts/claude-code-hook.sh $(CLAUDE_ETC)/hooks/aspis-commit-gate.sh
-	@if [ -f $(CLAUDE_ETC)/managed-settings.json ]; then \
-		echo "$(CLAUDE_ETC)/managed-settings.json exists; merge this stanza into it:"; \
-		cat scripts/managed-settings.json; \
-	else \
+	@if [ ! -f $(CLAUDE_ETC)/managed-settings.json ]; then \
 		install -m 0644 scripts/managed-settings.json $(CLAUDE_ETC)/managed-settings.json; \
 		echo "installed $(CLAUDE_ETC)/managed-settings.json"; \
+	elif ! jq -e --arg hook $(CLAUDE_ETC)/hooks/aspis-commit-gate.sh \
+		'[.hooks.PreToolUse[]? | select(any(.hooks[]?; .command == $$hook)) | .matcher // ""] as $$m | ["Bash","Edit","Write","MultiEdit","NotebookEdit"] | all(. as $$t | $$m | any(. as $$r | $$t | test("^(" + $$r + ")$$")))' \
+		$(CLAUDE_ETC)/managed-settings.json >/dev/null; then \
+		echo "$(CLAUDE_ETC)/managed-settings.json exists and does not register the hook for every tool it guards."; \
+		echo "A hook the file tools never reach guards nothing. Merge this stanza, or replace the file if it holds nothing else:"; \
+		cat scripts/managed-settings.json; \
+		exit 1; \
+	else \
+		echo "$(CLAUDE_ETC)/managed-settings.json already registers the hook"; \
 	fi
 
 # A rebuilt binary invalidates every sidecar beside it, so build removes them first; run make

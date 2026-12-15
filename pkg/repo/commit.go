@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -169,13 +168,13 @@ func signingEnv(root string, opts CommitOptions) (env []string, err error) {
 	}
 	home := opts.GNUPGHome
 	if home == "" {
-		var u *user.User
-		u, err = user.Current()
+		var userHome string
+		userHome, err = HomeDir()
 		if err != nil {
-			err = fmt.Errorf("cannot sign: failed to locate the keyring: %w", err)
+			err = fmt.Errorf("cannot sign: failed to locate the keyring, and HOME is not consulted; pin tools.gnupg_home in the system configuration: %w", err)
 			return env, err
 		}
-		home = filepath.Join(u.HomeDir, ".gnupg")
+		home = filepath.Join(userHome, ".gnupg")
 	}
 	env = append(env, "GNUPGHOME="+home)
 	return env, err

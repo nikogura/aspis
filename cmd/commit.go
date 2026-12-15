@@ -105,7 +105,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	err = report(out, v, "text")
+	err = report(out, v, "text", true)
 	if err != nil {
 		return err
 	}
@@ -264,6 +264,7 @@ func writeCommitPreview(out io.Writer, chg repo.Change, id repo.Identity, pinned
 		source = "pinned by the system configuration"
 	}
 	fmt.Fprintf(out, "aspis: as %s, %s\n", id, source)
+	fmt.Fprintf(out, "aspis: standing configuration: %s\n", repo.StandingSource())
 	const shown = 8
 	paths := chg.Paths()
 	for i, f := range paths {
@@ -295,10 +296,24 @@ func trustRuleFiles(set aspis.RuleSet, chg repo.Change) (err error) {
 		err = repo.TrustedPath(rule.Check.PatternsFrom, chg.Root, uid)
 		if err != nil {
 			err = fmt.Errorf("rule %s reads %s: %w", rule.ID, rule.Check.PatternsFrom, err)
+			if standing(chg, rule.Scope.EnabledBy) {
+				err = fmt.Errorf("%w; the gate %q is enabled by ~/%s, and the file it needs is installed with sudo make install TERMS=<path>", err, rule.Scope.EnabledBy, repo.UserConfigFile)
+			}
 			return err
 		}
 	}
 	return err
+}
+
+// standing reports whether a gate was enabled by the human's standing configuration.
+func standing(chg repo.Change, gate string) (yes bool) {
+	for _, g := range chg.StandingGates {
+		if g == gate {
+			yes = true
+			return yes
+		}
+	}
+	return yes
 }
 
 // trustAll holds every required path, and every optional path that exists, to the trust test.
