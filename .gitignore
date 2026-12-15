@@ -1,8 +1,9 @@
 bin/
-release-assets/
+release-assets*/
 dist/
 *.test
 *.out
 .idea/
 .vscode/
 *.sha256
+rules/forbidden-terms.txt

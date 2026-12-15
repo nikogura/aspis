@@ -142,11 +142,56 @@ func TestCommitRefusesAnUnjudgedChange(t *testing.T) {
 // TestCommitRequireSigningOverridesRepositoryConfig: the fixture repository turns signing off,
 // as an author could; the option forces it on, and without a key the commit cannot be made.
 func TestCommitRequireSigningOverridesRepositoryConfig(t *testing.T) {
+	t.Parallel()
+
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	t.Setenv("GNUPGHOME", t.TempDir())
-	_, err := c.Commit(context.Background(), CommitOptions{RequireSigning: true})
+	_, err := c.Commit(context.Background(), CommitOptions{RequireSigning: true, GPG: "/bin/false"})
 	if err == nil {
-		t.Fatal("expected a forced signature with no key to fail the commit")
+		t.Fatal("expected a forced signature through a gpg that cannot sign to fail the commit")
+	}
+	out, logErr := git(context.Background(), root, "log", "--oneline")
+	if logErr == nil && len(out) != 0 {
+		t.Fatalf("expected nothing to land, got %q", out)
+	}
+}
+
+func TestCommitAddsTheSignoffOnce(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\n\nSigned-off-by: Aspis Test <aspis@example.com>\n"))
+	_, err := c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := git(context.Background(), root, "log", "-1", "--format=%B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(out), "Signed-off-by:") != 1 {
+		t.Fatalf("expected exactly one sign-off, got %q", out)
+	}
+}
+
+func TestCommitLandsExactlyTheJudgedTree(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a and b\n"))
+	hash, err := c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := git(context.Background(), root, "rev-parse", hash+"^{tree}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != c.Tree {
+		t.Fatalf("expected the judged tree %s to land, got %s", c.Tree, out)
+	}
+	after := MustLoad(t, root, "")
+	if len(after.Files) != 0 {
+		t.Fatalf("expected a clean index after the commit, got %v", after.Files)
 	}
 }

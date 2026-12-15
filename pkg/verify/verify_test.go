@@ -253,3 +253,26 @@ func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
 		t.Fatalf("expected signing required and default verification, got %+v %v", c, err)
 	}
 }
+
+func TestLoadConfigIsStrictAndPinsTools(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	write(t, cfg, "commit:\n  require-signing: true\n")
+	_, err := LoadConfig(cfg)
+	if err == nil || !strings.Contains(err.Error(), "require-signing") {
+		t.Fatalf("expected the misspelled key to be refused by name, got %v", err)
+	}
+
+	write(t, cfg, "tools:\n  git: git\n")
+	_, err = LoadConfig(cfg)
+	if !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("expected a relative tool path to be refused, got %v", err)
+	}
+
+	c, err := LoadConfig(filepath.Join(dir, "absent.yaml"))
+	if err != nil || c.Tools != DefaultTools() {
+		t.Fatalf("expected default tools, got %+v %v", c.Tools, err)
+	}
+}

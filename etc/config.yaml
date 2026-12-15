@@ -27,3 +27,9 @@ verify:
 # every commit the proctor records is made with commit.gpgsign forced on.
 commit:
   require_signing: false
+
+# The programs the gate runs, by absolute path. A name looked up on PATH is a name the author of
+# a change can shadow with a shim; these are held to the same ownership test as the rules.
+tools:
+  git: /usr/bin/git
+  gpg: /usr/bin/gpg

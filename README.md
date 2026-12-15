@@ -178,7 +178,15 @@ agent runs as, and every piece of the gate sits on the far side of it:
 - **Rule files live beside the rules.** A `patterns_from` list resolves only inside the rules directory:
   never an absolute path, never a parent, never the environment. The forbidden-terms list for the `public`
   gate is the operator's own file, installed beside the rules with `sudo make install TERMS=path/to/terms.txt`,
-  and is held to the same ownership test as the rules before any rule reads it. It is never committed.
+  and is held to the same ownership test as the rules before any rule reads it. It is never committed, and
+  the `public` gate only works against the installed copy: a development run with `--rules rules/nikogura.yaml`
+  would look for `rules/forbidden-terms.txt` inside the repository, which `.gitignore` keeps out of the tree.
+- **The programs are pinned.** Git and gpg run by absolute path from `/etc/aspis/config.yaml`, never by a
+  name looked up on `PATH`, and both pass the ownership test. The commit itself is built from plumbing:
+  `commit-tree` on the judged tree and `update-ref` against the HEAD that was read, which is atomic, runs no
+  hook, and never consults the index at the moment of commit. The landed commit is read back and compared to
+  the judged tree and message before success is reported. With `commit.require_signing` on, signing is forced
+  regardless of the repository's own git configuration, which the author can write.
 - **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,

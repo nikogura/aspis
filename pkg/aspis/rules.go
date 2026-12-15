@@ -6,6 +6,7 @@
 package aspis
 
 import (
+	"bytes"
 	"github.com/nikogura/aspis/pkg/repo"
 
 	"errors"
@@ -121,7 +122,9 @@ func ParseRules(data []byte) (set RuleSet, err error) {
 // never through a parent, never through the environment. The rule set is trusted by where it
 // is installed, and what it reads must be trusted the same way.
 func ParseRulesIn(data []byte, dir string) (set RuleSet, err error) {
-	err = yaml.Unmarshal(data, &set)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	err = dec.Decode(&set)
 	if err != nil {
 		err = fmt.Errorf("failed to decode rule set: %w", err)
 		return set, err

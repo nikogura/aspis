@@ -285,3 +285,32 @@ func TestGateConfigStagedChangeIsDrift(t *testing.T) {
 		t.Fatalf("expected the staged change to be drift, got %v", err)
 	}
 }
+
+// TestGateConfigOnlyInTheIndexIsDrift: a gate file staged for the first time, with no work-tree
+// copy left behind, has no committed counterpart and must not govern the judgement.
+func TestGateConfigOnlyInTheIndexIsDrift(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	WriteUnstaged(t, root, ConfigFile, "checks:\n  - name: nothing\n    run: \"true\"\n")
+	_, err := git(context.Background(), root, "add", ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeFile(t, root, ConfigFile)
+	_, err = Load(context.Background(), root, "")
+	if !errors.Is(err, ErrGateConfigDrift) {
+		t.Fatalf("expected an index-only gate file to be drift, got %v", err)
+	}
+}
+
+func TestGateConfigRefusesUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	CommitConfig(t, root, ConfigFile, "enabled: [dco]\ncheks:\n  - name: typo\n    run: \"true\"\n")
+	_, err := Load(context.Background(), root, "")
+	if err == nil || !strings.Contains(err.Error(), "cheks") {
+		t.Fatalf("expected the misspelled key to be refused by name, got %v", err)
+	}
+}

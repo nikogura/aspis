@@ -7,9 +7,11 @@
 package verify
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -40,6 +42,20 @@ type Policy struct {
 type Config struct {
 	Verify Policy       `yaml:"verify"`
 	Commit CommitPolicy `yaml:"commit"`
+	Tools  Tools        `yaml:"tools"`
+}
+
+// Tools are the programs the gate runs, by absolute path. A name looked up on PATH is a name
+// the author of a change can shadow; these are held to the same ownership test as the rules.
+type Tools struct {
+	Git string `yaml:"git"`
+	GPG string `yaml:"gpg"`
+}
+
+// DefaultTools are where the programs live on the systems this tool is installed on.
+func DefaultTools() (t Tools) {
+	t = Tools{Git: "/usr/bin/git", GPG: "/usr/bin/gpg"}
+	return t
 }
 
 // CommitPolicy governs how commits are recorded.
@@ -75,6 +91,7 @@ func LoadPolicy(path string) (p Policy, err error) {
 // malformed one is an error.
 func LoadConfig(path string) (cfg Config, err error) {
 	cfg.Verify = DefaultPolicy()
+	cfg.Tools = DefaultTools()
 	var data []byte
 	data, err = os.ReadFile(path) //nolint:gosec // the configuration path is operator-supplied by design
 	if errors.Is(err, os.ErrNotExist) {
@@ -86,13 +103,25 @@ func LoadConfig(path string) (cfg Config, err error) {
 		return cfg, err
 	}
 	var read Config
-	err = yaml.Unmarshal(data, &read)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	err = dec.Decode(&read)
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", path, err)
 		return cfg, err
 	}
 	cfg.Verify = cfg.Verify.merge(read.Verify)
 	cfg.Commit = read.Commit
+	if read.Tools.Git != "" {
+		cfg.Tools.Git = read.Tools.Git
+	}
+	if read.Tools.GPG != "" {
+		cfg.Tools.GPG = read.Tools.GPG
+	}
+	if !filepath.IsAbs(cfg.Tools.Git) || !filepath.IsAbs(cfg.Tools.GPG) {
+		err = fmt.Errorf("%w: tools.git and tools.gpg are absolute paths", ErrInvalidPolicy)
+		return cfg, err
+	}
 	err = cfg.Verify.Validate()
 	if err != nil {
 		err = fmt.Errorf("%s: %w", path, err)

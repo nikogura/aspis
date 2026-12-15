@@ -6,6 +6,7 @@ package aspis
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -188,5 +189,14 @@ func TestRuleFileNamesArePlain(t *testing.T) {
 		if err == nil {
 			t.Errorf("expected %q to be refused", bad)
 		}
+	}
+}
+
+func TestRuleSetRefusesUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	_, err := ParseRules([]byte("version: 1\nrules:\n  - id: X\n    title: x\n    tier: invariant\n    kind: mechanical\n    rationale: r\n    check:\n      type: regex-forbid\n      patterns_form: [\"x\"]\n"))
+	if err == nil || !strings.Contains(err.Error(), "patterns_form") {
+		t.Fatalf("expected the misspelled key to be refused by name, got %v", err)
 	}
 }

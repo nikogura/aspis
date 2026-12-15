@@ -84,6 +84,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	if err != nil {
 		return err
 	}
+	repo.SetGitPath(cfg.Tools.Git)
 	var set aspis.RuleSet
 	set, err = aspis.ParseRulesIn(rules, filepath.Dir(installedRules))
 	if err != nil {
@@ -113,7 +114,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	}
 	writeSigningPreview(out, v.change)
 	var hash string
-	hash, err = v.change.Commit(cmd.Context(), repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning})
+	hash, err = v.change.Commit(cmd.Context(), repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning, GPG: cfg.Tools.GPG})
 	if err != nil {
 		return err
 	}
@@ -138,7 +139,7 @@ func establishTrust(out io.Writer, root string) (rules []byte, cfg verify.Config
 	}
 	policy := cfg.Verify
 	uid := os.Getuid()
-	for _, path := range []string{exe, installedRules} {
+	for _, path := range []string{exe, installedRules, cfg.Tools.Git, cfg.Tools.GPG} {
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
 			return rules, cfg, err

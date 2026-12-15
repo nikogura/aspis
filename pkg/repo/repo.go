@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +76,23 @@ type Change struct {
 
 // ErrNotRepository is returned, wrapped, when root is not inside a git work tree.
 var ErrNotRepository = errors.New("not a git repository")
+
+// GitPath is the git binary every operation runs. It is an absolute path, never a name looked
+// up on PATH, which the author of a change controls: a shim named git earlier on PATH could
+// answer every question this package asks. The installed system configuration sets it and the
+// gate holds it to the same ownership test as the rules.
+//
+//nolint:gochecknoglobals // one process-wide trusted path, set once from the system configuration
+var gitPath = DefaultGitPath
+
+// SetGitPath names the git binary every later operation runs. It is set once, from the
+// installed system configuration, after that path has passed the ownership test.
+func SetGitPath(path string) {
+	gitPath = path
+}
+
+// DefaultGitPath is where git lives on the systems this tool is installed on.
+const DefaultGitPath = "/usr/bin/git"
 
 // ErrGateConfigDrift is returned, wrapped, when the gate's configuration in the work tree
 // differs from the last committed version. The gate reads its configuration from HEAD, the
@@ -221,7 +239,7 @@ func git(ctx context.Context, dir string, args ...string) (out []byte, err error
 }
 
 func gitInput(ctx context.Context, dir string, input []byte, args ...string) (out []byte, err error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, gitPath, args...)
 	cmd.Dir = dir
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
@@ -253,6 +271,17 @@ func committedGateFile(ctx context.Context, root string, name string) (data []by
 	if err != nil {
 		err = fmt.Errorf("failed to read %s: %w", name, err)
 		return data, present, err
+	}
+	if !inHead {
+		var staged bool
+		staged, err = inIndex(ctx, root, name)
+		if err != nil {
+			return data, present, err
+		}
+		if staged {
+			err = fmt.Errorf("%w: %s is staged but not in HEAD; a human commits it first", ErrGateConfigDrift, name)
+			return data, present, err
+		}
 	}
 	switch {
 	case !inHead && !onDisk:
@@ -315,7 +344,7 @@ func loadConfig(ctx context.Context, root string) (cfg Config, err error) {
 	if err != nil || !present {
 		return cfg, err
 	}
-	err = yaml.Unmarshal(data, &cfg)
+	err = decodeStrict(data, &cfg)
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", ConfigFile, err)
 		return cfg, err
@@ -331,7 +360,7 @@ func loadExceptions(ctx context.Context, root string) (list []Exception, err err
 		return list, err
 	}
 	var file Exceptions
-	err = yaml.Unmarshal(data, &file)
+	err = decodeStrict(data, &file)
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", ExceptionsFile, err)
 		return list, err
@@ -376,7 +405,7 @@ func Git(ctx context.Context, dir string, args ...string) (out []byte, err error
 // gitQuiet asks git a yes-or-no question answered by exit status: zero is yes, one is no, and
 // anything else is a failure that propagates rather than passing for an answer.
 func gitQuiet(ctx context.Context, dir string, args ...string) (yes bool, err error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, gitPath, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -404,4 +433,28 @@ func fileExists(path string) (exists bool, err error) {
 		err = statErr
 	}
 	return exists, err
+}
+
+// inIndex reports whether name has an entry in the index.
+func inIndex(ctx context.Context, root string, name string) (staged bool, err error) {
+	var out []byte
+	out, err = git(ctx, root, "ls-files", "--cached", "--", name)
+	if err != nil {
+		err = fmt.Errorf("failed to read the index for %s: %w", name, err)
+		return staged, err
+	}
+	staged = len(bytes.TrimSpace(out)) > 0
+	return staged, err
+}
+
+// decodeStrict decodes YAML and refuses any field the target does not declare. A misspelled key
+// in a file that governs the gate must fail loudly, never silently do nothing.
+func decodeStrict(data []byte, target any) (err error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	err = dec.Decode(target)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return err
 }

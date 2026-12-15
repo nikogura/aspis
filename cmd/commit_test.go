@@ -121,6 +121,7 @@ func trustProctor(t *testing.T) {
 	previousConfig := installedConfig
 	trustCheck = func(_ io.Writer, _ string) (rules []byte, cfg verify.Config, err error) {
 		rules, err = os.ReadFile(installedRules) //nolint:gosec // test fixture
+		cfg.Tools = verify.DefaultTools()
 		return rules, cfg, err
 	}
 	installedRules = shippedRules(t)
