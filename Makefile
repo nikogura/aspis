@@ -5,17 +5,17 @@ BIN := bin
 GOLANGCI_LINT := $(BIN)/golangci-lint
 NAMEDRETURNS  := $(BIN)/namedreturns
 
-.PHONY: all build test test-hook lint deps clean install install-hook checksums vendor
+.PHONY: all build test test-hook test-reproducible lint deps clean install install-hook checksums vendor
 
 all: lint test build
 
 build:
 	mkdir -p $(BIN)
 	rm -f $(BIN)/aspis.sha256 $(BIN)/aspis.asc $(BIN)/aspis.att.json $(BIN)/aspis.att.json.asc
-	CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis .
+	GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis .
 
-test: test-hook
-	go test -mod=vendor -race -count=1 -cover ./...
+test: test-hook test-reproducible
+	GOTOOLCHAIN=local go test -mod=vendor -race -count=1 -cover ./...
 
 # The Claude Code hook is code too.
 test-hook:
@@ -31,11 +31,11 @@ deps: $(GOLANGCI_LINT) $(NAMEDRETURNS)
 
 $(GOLANGCI_LINT):
 	mkdir -p $(BIN)
-	GOBIN=$(abspath $(BIN)) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOTOOLCHAIN=local GOBIN=$(abspath $(BIN)) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 $(NAMEDRETURNS):
 	mkdir -p $(BIN)
-	GOBIN=$(abspath $(BIN)) go install github.com/nikogura/namedreturns@$(NAMEDRETURNS_VERSION)
+	GOTOOLCHAIN=local GOBIN=$(abspath $(BIN)) go install github.com/nikogura/namedreturns@$(NAMEDRETURNS_VERSION)
 
 clean:
 	rm -rf $(BIN)
@@ -98,3 +98,12 @@ install-hook:
 # so it is identical on a laptop, in CI, and in an air gap. Re-run after changing go.mod.
 vendor:
 	go mod vendor
+
+# Two builds of one commit are byte-identical, or the build is not reproducible and the test
+# fails. Run on every make test, and again across two runners in CI.
+test-reproducible:
+	mkdir -p $(BIN)
+	GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis.first .
+	GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=vendor -trimpath -o $(BIN)/aspis.second .
+	@cmp $(BIN)/aspis.first $(BIN)/aspis.second && echo "reproducible: $$(sha256sum $(BIN)/aspis.first | cut -c1-64)"
+	@rm -f $(BIN)/aspis.first $(BIN)/aspis.second
