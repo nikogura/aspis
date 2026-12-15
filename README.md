@@ -143,8 +143,9 @@ at once and install renames what it places; the subject it matches must then car
 kind, `aspis` or `aspis-<os>-<arch>` for the binary and `aspis-rules-<set>.yaml` for a rule set, the names
 the release publishes them under. The digest proves which bytes were attested; the name proves what they
 were attested as, so a rule set attested by the same key never verifies as the binary, nor any other YAML
-as the rules. With `source_repository` set, the provenance must also record a build from that repository.
-Each leg looks for
+as the rules. With a `source_repository` set for a kind, that kind's provenance must also record a build from
+that repository; the binary and a house rule set are built in different places by nature, so each has its own
+entry. Each leg looks for
 a sidecar beside the artifact (`.sha256`, `.asc`, `.att.json` with its own `.asc`), and each is switchable in
 `/etc/aspis/config.yaml`:
 

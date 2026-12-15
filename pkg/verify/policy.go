@@ -37,10 +37,29 @@ type Policy struct {
 	Checksum    Mode   `yaml:"checksum"`
 	Signature   Mode   `yaml:"signature"`
 	Attestation Mode   `yaml:"attestation"`
-	// SourceRepository, when set, is the repository an attestation's provenance must record as
-	// the source of the build, as GitHub writes it: https://github.com/<owner>/<repo>. Empty
-	// leaves the source unchecked.
-	SourceRepository string `yaml:"source_repository"`
+	// SourceRepository names, per kind of artifact, the repository an attestation's provenance
+	// must record as the source of the build, as GitHub writes it:
+	// https://github.com/<owner>/<repo>. The binary and a house rule set are built in different
+	// repositories by nature, so one setting cannot serve both. An empty entry leaves that kind's
+	// source unchecked.
+	SourceRepository SourceRepositories `yaml:"source_repository"`
+}
+
+// SourceRepositories is the expected build source per kind of artifact.
+type SourceRepositories struct {
+	Binary string `yaml:"binary"`
+	Rules  string `yaml:"rules"`
+}
+
+// For returns the expected source for a kind, or an empty string when none is set.
+func (s SourceRepositories) For(kind Kind) (source string) {
+	switch kind {
+	case KindBinary:
+		source = s.Binary
+	case KindRules:
+		source = s.Rules
+	}
+	return source
 }
 
 // Config is the system configuration file, of which verification is one section.
@@ -196,8 +215,11 @@ func (p Policy) merge(other Policy) (merged Policy) {
 	if other.Attestation != "" {
 		merged.Attestation = other.Attestation
 	}
-	if other.SourceRepository != "" {
-		merged.SourceRepository = other.SourceRepository
+	if other.SourceRepository.Binary != "" {
+		merged.SourceRepository.Binary = other.SourceRepository.Binary
+	}
+	if other.SourceRepository.Rules != "" {
+		merged.SourceRepository.Rules = other.SourceRepository.Rules
 	}
 	return merged
 }

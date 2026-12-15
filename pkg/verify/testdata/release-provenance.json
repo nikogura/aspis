@@ -1,0 +1,84 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "aspis-darwin-amd64",
+      "digest": {
+        "sha256": "6f69bccb1f52f20e9cdc85a8095aaf30a415ff1a071fe2bd57cff7e91a5be9fc"
+      }
+    },
+    {
+      "name": "aspis-darwin-arm64",
+      "digest": {
+        "sha256": "d9799f6b14d06c633faac8f33ea9e8f57b4a8fbfc6593000fee82ba22c98a4d1"
+      }
+    },
+    {
+      "name": "aspis-linux-amd64",
+      "digest": {
+        "sha256": "29857db9aea5c3f5d1a0159373a7b6cda364935249d0a5d7ce0e41db93499424"
+      }
+    },
+    {
+      "name": "aspis-linux-arm64",
+      "digest": {
+        "sha256": "8850d1145372dc53b24d6da73b6fedd3eea4a8b5eb39d82a00210120d0998cce"
+      }
+    },
+    {
+      "name": "aspis-rules-base.yaml",
+      "digest": {
+        "sha256": "1d231cc3fb14ce67b82bf702adb54e238d8af4ccc7b9fd0224b6ccce3ed2b709"
+      }
+    },
+    {
+      "name": "aspis-rules-nikogura.yaml",
+      "digest": {
+        "sha256": "50bb79d3bddc13a8921454e35558b1be894212c343b58b95420964793db81a32"
+      }
+    },
+    {
+      "name": "checksums.txt",
+      "digest": {
+        "sha256": "c05299a63fe3ae8e4e3c3662b6846daa008c833f31ed3070ebbf262b3696fafd"
+      }
+    }
+  ],
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://actions.github.io/buildtypes/workflow/v1",
+      "externalParameters": {
+        "workflow": {
+          "ref": "refs/heads/main",
+          "repository": "https://github.com/nikogura/aspis",
+          "path": ".github/workflows/ci.yml"
+        }
+      },
+      "internalParameters": {
+        "github": {
+          "event_name": "push",
+          "repository_id": "1496850602",
+          "repository_owner_id": "4236194",
+          "runner_environment": "github-hosted"
+        }
+      },
+      "resolvedDependencies": [
+        {
+          "uri": "git+https://github.com/nikogura/aspis@refs/heads/main",
+          "digest": {
+            "gitCommit": "b0debefe836bc80cc1f7f84ccf34508cd8bc7750"
+          }
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": "https://github.com/nikogura/aspis/.github/workflows/build-attest.yml@refs/heads/main"
+      },
+      "metadata": {
+        "invocationId": "https://github.com/nikogura/aspis/actions/runs/49623686183/attempts/1"
+      }
+    }
+  }
+}

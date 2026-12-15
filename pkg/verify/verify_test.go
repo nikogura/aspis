@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -152,6 +153,11 @@ func TestAttestationBindsByDigestAndKind(t *testing.T) {
 		{"binary attested as rules", KindRules, attestation("aspis-linux-amd64", digest("binary bytes\n")), "not a name a rules"},
 		{"any yaml the key attested", KindRules, attestation("other-repo.yaml", digest("binary bytes\n")), "not a name a rules"},
 		{"digest absent from every subject", KindBinary, release("aspis-linux-amd64", digest("other")), "no subject with sha256"},
+		{"rules without an extension as the binary", KindBinary, attestation("aspis-rules-team", digest("binary bytes\n")), "not a name a binary"},
+		{"an unknown target as the binary", KindBinary, attestation("aspis-plan9-mips", digest("binary bytes\n")), "not a name a binary"},
+		{"rules with the short extension", KindRules, attestation("aspis-rules-team.yml", digest("binary bytes\n")), ""},
+		{"same bytes under two names, the right one second", KindRules, statement(`[{"name":"nikogura.yaml","digest":{"sha256":"`+digest("binary bytes\n")+`"}},`+
+			`{"name":"aspis-rules-nikogura.yaml","digest":{"sha256":"`+digest("binary bytes\n")+`"}}]`, `{"buildType":"test"}`), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +173,51 @@ func TestAttestationBindsByDigestAndKind(t *testing.T) {
 				t.Fatalf("expected refusal mentioning %q, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+// TestReleaseProvenanceBindsEveryAssetByKind runs Bind against the statement GitHub produced
+// for an actual release of this repository: every binary verifies as the binary and refuses as
+// rules, every rule set the reverse, the checksums file as neither, and the source check holds
+// for the repository the release was built in.
+func TestReleaseProvenanceBindsEveryAssetByKind(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join("testdata", "release-provenance.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stmt Statement
+	err = json.Unmarshal(data, &stmt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stmt.Subject) < 7 {
+		t.Fatalf("expected the release to attest binaries, rule sets, and checksums together, got %d subjects", len(stmt.Subject))
+	}
+	const source = "https://github.com/nikogura/aspis"
+	for _, subject := range stmt.Subject {
+		sha := subject.Digest["sha256"]
+		asBinary := stmt.Bind(KindBinary, sha, source)
+		asRules := stmt.Bind(KindRules, sha, source)
+		switch {
+		case strings.HasPrefix(subject.Name, "aspis-rules-"):
+			if asRules != nil || asBinary == nil {
+				t.Errorf("%s: expected rules only, got rules=%v binary=%v", subject.Name, asRules, asBinary)
+			}
+		case strings.HasPrefix(subject.Name, "aspis-"):
+			if asBinary != nil || asRules == nil {
+				t.Errorf("%s: expected binary only, got binary=%v rules=%v", subject.Name, asBinary, asRules)
+			}
+		default:
+			if asBinary == nil || asRules == nil {
+				t.Errorf("%s: expected neither kind, got binary=%v rules=%v", subject.Name, asBinary, asRules)
+			}
+		}
+	}
+	err = stmt.Bind(KindBinary, stmt.Subject[0].Digest["sha256"], "https://github.com/someone/fork")
+	if err == nil || !strings.Contains(err.Error(), "records a build from") {
+		t.Fatalf("expected the real provenance to refuse a foreign source, got %v", err)
 	}
 }
 
@@ -195,7 +246,10 @@ func TestAttestationBindsTheSourceWhenAsked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			artifact, policy, trusted := fixture(t)
-			policy.SourceRepository = tc.source
+			policy.SourceRepository.Binary = tc.source
+			// The rules' source is set to a repository the binary was not built in: a setting
+			// for one kind must not reach the other.
+			policy.SourceRepository.Rules = "https://github.com/someone/house-rules"
 			write(t, artifact+AttestationSuffix, tc.doc)
 			trusted.sign(t, artifact+AttestationSuffix)
 			rep, err := Verify(artifact, KindBinary, policy)
@@ -366,6 +420,12 @@ func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
 	_, err = LoadConfig(cfg)
 	if !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("expected a relative gh path to be refused, got %v", err)
+	}
+
+	write(t, cfg, "verify:\n  source_repository:\n    binary: https://github.com/nikogura/aspis\n")
+	c, err = LoadConfig(cfg)
+	if err != nil || c.Verify.SourceRepository.For(KindBinary) != "https://github.com/nikogura/aspis" || c.Verify.SourceRepository.For(KindRules) != "" {
+		t.Fatalf("expected a per-kind source, got %+v %v", c.Verify.SourceRepository, err)
 	}
 }
 

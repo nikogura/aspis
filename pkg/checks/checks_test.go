@@ -556,11 +556,15 @@ func TestMarkdownHeadingsTrackFencesAsCommonMarkDoes(t *testing.T) {
 		"\t# nor is tab-indented code",
 		"    ```",
 		"    # an indented fence-shaped line is code, and opens nothing",
+		"```",
+		"    ```",
+		"# still inside: an indented fence-shaped line closes nothing either",
+		"```",
 		"## bad heading after the fences",
 		"",
 	}, "\n")
 	rep := run(t, rule, map[string]string{"doc.md": content}, "")
-	if len(rep.Findings) != 1 || rep.Findings[0].Line != 16 {
-		t.Fatalf("expected exactly one finding on line 16, got %+v", rep.Findings)
+	if len(rep.Findings) != 1 || rep.Findings[0].Line != 20 {
+		t.Fatalf("expected exactly one finding on line 20, got %+v", rep.Findings)
 	}
 }

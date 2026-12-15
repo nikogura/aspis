@@ -35,10 +35,10 @@
 #              grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev
 #              count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged
 #              annotate help version
-#   staging    add rm mv apply stash, restore only with --staged, reset only back to HEAD
+#   staging    add rm mv apply stash, restore only with --staged, reset only to HEAD or to paths
 #   movement   fetch clone init, checkout and switch without a flag that creates, forces, or discards,
-#              branch with read flags only, remote without a write subcommand, worktree list,
-#              reflog without a subcommand, config without a value or a write flag
+#              branch as a listing or a test but never a creation, remote without a write subcommand,
+#              worktree list, reflog other than expire and delete, config without a value or a write flag
 # Everything else is refused, commit and push and every plumbing verb among them. The work tree is
 # not in the hook's custody: stash and add and rm all disturb uncommitted work, and none of them
 # records history or names who did.
@@ -98,16 +98,25 @@ judge_git() {
   listed "$allowed_verbs" "$verb" || block "git $verb is not an allowed verb. Recording, publishing, or moving history is human-only; prepare the change and hand it off, or commit through /usr/local/bin/aspis commit."
   case "$verb" in
     branch)
+      # A positional argument is a pattern or a commit under a read flag, and a new branch
+      # without one; creation is human-only like the other ref movements.
+      local reads=no positional=no
       for a in "$@"; do
         case "$a" in
-          --all|--remotes|--verbose|--list|--show-current|--merged|--no-merged|--contains|--no-contains|--points-at|--sort=*|--format=*|--color|--color=*|--no-color|--column|--column=*|--no-column|--abbrev=*|--no-abbrev) ;;
-          -*) printf '%s' "$a" | grep -qE '^-[arvl]+$' || block "git branch $a creates, moves, deletes, or forces a branch, which is human-only." ;;
+          --list|--merged|--no-merged|--contains|--no-contains|--points-at) reads=yes ;;
+          --all|--remotes|--verbose|--show-current|--sort=*|--format=*|--color|--color=*|--no-color|--column|--column=*|--no-column|--abbrev=*|--no-abbrev) ;;
+          -*) printf '%s' "$a" | grep -qE '^-[arvl]+$' || block "git branch $a creates, moves, deletes, or forces a branch, which is human-only."
+              case "$a" in *l*) reads=yes ;; esac ;;
+          *) positional=yes ;;
         esac
-      done ;;
+      done
+      if [ "$positional" = yes ] && [ "$reads" = no ]; then
+        block "git branch <name> creates a branch, which is human-only; list with --list, or test with --contains or --merged."
+      fi ;;
     checkout)
       for a in "$@"; do
         case "$a" in
-          -q|--quiet|-t|--track|--no-track|--detach|--guess|--no-guess|--progress|--no-progress|--recurse-submodules|--no-recurse-submodules) ;;
+          -|-q|--quiet|-t|--track|--no-track|--detach|--guess|--no-guess|--progress|--no-progress|--recurse-submodules|--no-recurse-submodules) ;;
           --) block "git checkout -- discards work in the tree; unstage with git restore --staged instead." ;;
           -*) block "git checkout $a creates, forces, or discards, which is human-only." ;;
         esac
@@ -129,14 +138,19 @@ judge_git() {
       done
       [ "$staged" = yes ] || block "git restore without --staged discards work in the tree; unstaging is git restore --staged." ;;
     reset)
-      # Without a commit, reset returns the index, or with --hard the tree, to HEAD: the repository
-      # as it was. With a commit, it moves the branch, as update-ref does.
-      local pathspec=no
+      # Without a commit, or with HEAD itself, reset returns the index, or with --hard the tree,
+      # to HEAD: the repository as it was. With any other commit, it moves the branch, as
+      # update-ref does.
+      local target=none
       for a in "$@"; do
         case "$a" in
-          --) pathspec=yes ;;
+          --) target=paths ;;
           -*) ;;
-          *) [ "$pathspec" = yes ] || block "git reset to a commit moves the branch, which is human-only; git reset with no commit, or with -- and paths, unstages." ;;
+          *)
+            if [ "$target" = none ]; then
+              [ "$a" = HEAD ] || block "git reset to a commit moves the branch, which is human-only; git reset, git reset HEAD, or git reset -- <paths> unstage."
+              target=head
+            fi ;;
         esac
       done ;;
     remote)
@@ -148,7 +162,8 @@ judge_git() {
     worktree)
       [ "${1:-list}" = list ] || block "git worktree $1 is human-only; only list is allowed." ;;
     reflog)
-      case "${1:-show}" in show|-*) ;; *) block "git reflog $1 rewrites the reflog, which is human-only." ;; esac ;;
+      # reflog with a ref, or none, shows; only expire and delete write.
+      case "${1:-show}" in expire|delete) block "git reflog $1 rewrites the reflog, which is human-only." ;; esac ;;
     config)
       judge_config "$@" ;;
   esac
@@ -235,6 +250,9 @@ judge_segment() {
   return 0
 }
 
+# Word splitting is wanted; pathname expansion is not, or a file in the working directory named
+# like a flag would be judged in place of the word that was typed.
+set -f
 while IFS= read -r segment; do
   # shellcheck disable=SC2086 # word splitting is the point: the segment is judged as the shell would split it
   judge_segment $segment

@@ -20,14 +20,17 @@
 # An attestation is bound to the artifact by sha256, and to its role by name: the binary verifies
 # only under aspis or aspis-<os>-<arch>, a rule set only under aspis-rules-<set>.yaml, the names the
 # release publishes them under, so a rule set attested by the same key cannot be installed and
-# verified as the binary. With source_repository set, the provenance must also record a build
-# from that repository, as GitHub writes it.
+# verified as the binary. With a source_repository set for a kind, that kind's provenance must
+# also record a build from that repository, as GitHub writes it. The binary and a house rule
+# set are built in different repositories by nature, so each kind has its own entry.
 verify:
   truststore: /etc/aspis/truststore.asc
   checksum: optional
   signature: optional
   attestation: optional
-  # source_repository: https://github.com/nikogura/aspis
+  # source_repository:
+  #   binary: https://github.com/nikogura/aspis
+  #   rules: https://github.com/example/house-rules
 
 # How the proctor records a commit. The repository's own git configuration is writable by the
 # author of a change, so a signing requirement that matters lives here: with require_signing on,

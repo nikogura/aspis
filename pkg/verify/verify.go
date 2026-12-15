@@ -82,7 +82,7 @@ func VerifyBytes(path string, data []byte, kind Kind, policy Policy) (rep Report
 		return rep, err
 	}
 	rep.Attestation, err = runLeg(policy.Attestation, path+AttestationSuffix, func(sidecar []byte) (legErr error) {
-		legErr = checkAttestation(policy.Truststore, path, kind, rep.SHA256, policy.SourceRepository, sidecar)
+		legErr = checkAttestation(policy.Truststore, path, kind, rep.SHA256, policy.SourceRepository.For(kind), sidecar)
 		return legErr
 	})
 	if err != nil {

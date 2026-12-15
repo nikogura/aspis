@@ -31,10 +31,13 @@ const (
 	KindRules Kind = "rules"
 )
 
+// The binary's suffix is anchored to the targets the release builds, not to any two dash-joined
+// groups, so that a rule set attested without its extension cannot pass as the binary.
+//
 //nolint:gochecknoglobals // fixed name shapes per kind
 var kindNames = map[Kind]*regexp.Regexp{
-	KindBinary: regexp.MustCompile(`^aspis(-[a-z0-9]+-[a-z0-9]+)?$`),
-	KindRules:  regexp.MustCompile(`^aspis-rules-[A-Za-z0-9._-]+\.yaml$`),
+	KindBinary: regexp.MustCompile(`^aspis(-(linux|darwin)-(amd64|arm64))?$`),
+	KindRules:  regexp.MustCompile(`^aspis-rules-[A-Za-z0-9._-]+\.ya?ml$`),
 }
 
 // accepts reports whether name is one this kind of artifact is published under.
@@ -97,11 +100,12 @@ func checkAttestation(truststore string, artifact string, kind Kind, sha string,
 	return err
 }
 
-// Bind checks that the statement is the accepted type and predicate, that one of its subjects
-// carries sha256 sha, that the subject's name is one the kind is published under, and, when
-// source is set, that the predicate records a build from that repository. A statement may name
-// several subjects, as a release attestation names every asset at once; the artifact is found
-// among them by digest, since that is the one thing about it the installer cannot rename.
+// Bind checks that the statement is the accepted type and predicate, that a subject carries
+// sha256 sha under a name the kind is published under, and, when source is set, that the
+// predicate records a build from that repository. A statement may name several subjects, as a
+// release attestation names every asset at once, and the same bytes may appear under more than
+// one name; the artifact is found by digest, since that is the one thing about it the
+// installer cannot rename, and every subject carrying the digest is tried before refusing.
 func (s Statement) Bind(kind Kind, sha string, source string) (err error) {
 	if s.Type != StatementTypeV1 {
 		err = fmt.Errorf("attestation type %q, want %s", s.Type, StatementTypeV1)
@@ -115,25 +119,40 @@ func (s Statement) Bind(kind Kind, sha string, source string) (err error) {
 		err = errors.New("attestation names no subject")
 		return err
 	}
-	var found *Subject
-	for i := range s.Subject {
-		if s.Subject[i].Digest["sha256"] == sha {
-			found = &s.Subject[i]
+	var names []string
+	for _, subject := range s.Subject {
+		if subject.Digest["sha256"] != sha {
+			continue
+		}
+		if kind.accepts(subject.Name) {
+			names = nil
 			break
 		}
+		names = append(names, subject.Name)
 	}
-	if found == nil {
-		err = fmt.Errorf("attestation names no subject with sha256 %s; it is about other artifacts", sha)
+	switch {
+	case len(names) > 0:
+		err = fmt.Errorf("attestation subject %q is not a name a %s is published under", names[0], kind)
 		return err
-	}
-	if !kind.accepts(found.Name) {
-		err = fmt.Errorf("attestation subject %q is not a name a %s is published under", found.Name, kind)
+	case len(names) == 0 && !s.names(sha):
+		err = fmt.Errorf("attestation names no subject with sha256 %s; it is about other artifacts", sha)
 		return err
 	}
 	if source != "" {
 		err = s.from(source)
 	}
 	return err
+}
+
+// names reports whether any subject carries sha256 sha.
+func (s Statement) names(sha string) (found bool) {
+	for _, subject := range s.Subject {
+		if subject.Digest["sha256"] == sha {
+			found = true
+			return found
+		}
+	}
+	return found
 }
 
 // from checks that the predicate records a build from the named repository.

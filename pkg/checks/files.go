@@ -282,7 +282,7 @@ func headingFindings(path string, content string) (findings []Finding) {
 				continue
 			}
 		} else {
-			if closes := fenceMarker(trimmed); closes != "" && closes[0] == fence[0] && len(closes) >= len(fence) && trimmed == closes {
+			if closes := fenceMarker(trimmed); closes != "" && !indented && closes[0] == fence[0] && len(closes) >= len(fence) && trimmed == closes {
 				fence = ""
 			}
 			continue
