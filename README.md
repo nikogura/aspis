@@ -177,7 +177,8 @@ agent runs as, and every piece of the gate sits on the far side of it:
   and the bytes verified are the bytes parsed.
 - **Rule files live beside the rules.** A `patterns_from` list resolves only inside the rules directory:
   never an absolute path, never a parent, never the environment. The forbidden-terms list for the `public`
-  gate is installed at `/etc/aspis/forbidden-terms.txt`, next to the rules, and is never committed.
+  gate is the operator's own file, installed beside the rules with `sudo make install TERMS=path/to/terms.txt`,
+  and is held to the same ownership test as the rules before any rule reads it. It is never committed.
 - **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,

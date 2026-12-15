@@ -39,7 +39,8 @@ var (
 
 // trustCheck establishes trust in everything the gate depends on before any of it is used,
 // and returns the bytes of the rule set it verified, so the rules parsed are the rules
-// verified. Package tests, which run in-process from a writable test binary, replace it.
+// verified, along with the system configuration. Package tests, which run in-process from a
+// writable test binary, replace it.
 //
 //nolint:gochecknoglobals // a seam for in-process tests; production always uses the default
 var trustCheck = establishTrust
@@ -78,7 +79,8 @@ func runCommit(cmd *cobra.Command) (err error) {
 	}
 	out := cmd.OutOrStdout()
 	var rules []byte
-	rules, err = trustCheck(out, chg.Root)
+	var cfg verify.Config
+	rules, cfg, err = trustCheck(out, chg.Root)
 	if err != nil {
 		return err
 	}
@@ -86,6 +88,10 @@ func runCommit(cmd *cobra.Command) (err error) {
 	set, err = aspis.ParseRulesIn(rules, filepath.Dir(installedRules))
 	if err != nil {
 		err = fmt.Errorf("failed to parse the installed rules %s: %w", installedRules, err)
+		return err
+	}
+	err = trustRuleFiles(set, chg)
+	if err != nil {
 		return err
 	}
 	if len(chg.Files) == 0 {
@@ -107,7 +113,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	}
 	writeSigningPreview(out, v.change)
 	var hash string
-	hash, err = v.change.Commit(cmd.Context())
+	hash, err = v.change.Commit(cmd.Context(), repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning})
 	if err != nil {
 		return err
 	}
@@ -119,23 +125,23 @@ func runCommit(cmd *cobra.Command) (err error) {
 // ownership, then the binary and the rule set are verified under the installed policy. The
 // rule set is read once; the bytes verified are the bytes returned. The configuration and
 // truststore are checked only when present, since both are optional.
-func establishTrust(out io.Writer, root string) (rules []byte, err error) {
+func establishTrust(out io.Writer, root string) (rules []byte, cfg verify.Config, err error) {
 	var exe string
 	exe, err = os.Executable()
 	if err != nil {
 		err = fmt.Errorf("%w: cannot locate the running binary: %w", repo.ErrUntrustedProctor, err)
-		return rules, err
+		return rules, cfg, err
 	}
-	var policy verify.Policy
-	policy, err = verify.LoadPolicy(installedConfig)
+	cfg, err = verify.LoadConfig(installedConfig)
 	if err != nil {
-		return rules, err
+		return rules, cfg, err
 	}
+	policy := cfg.Verify
 	uid := os.Getuid()
 	for _, path := range []string{exe, installedRules} {
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
-			return rules, err
+			return rules, cfg, err
 		}
 	}
 	for _, path := range []string{installedConfig, policy.Truststore} {
@@ -145,26 +151,26 @@ func establishTrust(out io.Writer, root string) (rules []byte, err error) {
 		}
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
-			return rules, err
+			return rules, cfg, err
 		}
 	}
 	var rep verify.Report
 	rep, err = verify.Verify(exe, policy)
 	if err != nil {
-		return rules, err
+		return rules, cfg, err
 	}
 	writeVerification(out, rep)
 	rules, err = os.ReadFile(installedRules) //nolint:gosec // the installed rules path is fixed
 	if err != nil {
 		err = fmt.Errorf("failed to read the installed rules %s: %w", installedRules, err)
-		return rules, err
+		return rules, cfg, err
 	}
 	rep, err = verify.VerifyBytes(installedRules, rules, policy)
 	if err != nil {
-		return rules, err
+		return rules, cfg, err
 	}
 	writeVerification(out, rep)
-	return rules, err
+	return rules, cfg, err
 }
 
 // writeVerification prints one line per artifact naming which legs ran and verified.
@@ -208,4 +214,21 @@ func writeSigningPreview(out io.Writer, chg repo.Change) {
 		fmt.Fprintf(out, "  %s\n", f)
 	}
 	fmt.Fprintln(out, "aspis: signing as the git identity; the key prompt that follows is for this commit")
+}
+
+// trustRuleFiles holds every file a rule in force reads to the same ownership test as the rule
+// set itself. A verified rule set that reads an unverified file is verified in name only.
+func trustRuleFiles(set aspis.RuleSet, chg repo.Change) (err error) {
+	uid := os.Getuid()
+	for _, rule := range set.Rules {
+		if rule.Check == nil || rule.Check.PatternsFrom == "" || !rule.Applies(chg) {
+			continue
+		}
+		err = repo.TrustedPath(rule.Check.PatternsFrom, chg.Root, uid)
+		if err != nil {
+			err = fmt.Errorf("rule %s reads %s: %w", rule.ID, rule.Check.PatternsFrom, err)
+			return err
+		}
+	}
+	return err
 }

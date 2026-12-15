@@ -21,3 +21,9 @@ verify:
   checksum: optional
   signature: optional
   attestation: optional
+
+# How the proctor records a commit. The repository's own git configuration is writable by the
+# author of a change, so a signing requirement that matters lives here: with require_signing on,
+# every commit the proctor records is made with commit.gpgsign forced on.
+commit:
+  require_signing: false

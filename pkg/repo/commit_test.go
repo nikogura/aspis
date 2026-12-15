@@ -18,7 +18,7 @@ func TestCommitRecordsStagedChange(t *testing.T) {
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	msg := MessageFile(t, "feat: add a\n\nBody.\n")
 	c := MustLoad(t, root, msg)
-	hash, err := c.Commit(context.Background())
+	hash, err := c.Commit(context.Background(), CommitOptions{})
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v", err)
 	}
@@ -42,14 +42,14 @@ func TestCommitRefusesEmptyIndexAndEmptyMessage(t *testing.T) {
 	t.Parallel()
 
 	empty := MustLoad(t, StageFiles(t, map[string]string{}), MessageFile(t, "feat: x\n"))
-	_, err := empty.Commit(context.Background())
+	_, err := empty.Commit(context.Background(), CommitOptions{})
 	if !errors.Is(err, ErrNothingStaged) {
 		t.Fatalf("expected ErrNothingStaged, got %v", err)
 	}
 
 	blank := MessageFile(t, "   \n")
 	staged := MustLoad(t, StageFiles(t, map[string]string{"a.txt": "a\n"}), blank)
-	_, err = staged.Commit(context.Background())
+	_, err = staged.Commit(context.Background(), CommitOptions{})
 	if err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("expected an empty-message error, got %v", err)
 	}
@@ -67,7 +67,7 @@ func TestCommitRefusesAnIndexChangedAfterJudgement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Commit(context.Background())
+	_, err = c.Commit(context.Background(), CommitOptions{})
 	if !errors.Is(err, ErrIndexChanged) {
 		t.Fatalf("expected ErrIndexChanged, got %v", err)
 	}
@@ -90,7 +90,7 @@ func TestCommitUsesTheJudgedMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Commit(context.Background())
+	_, err = c.Commit(context.Background(), CommitOptions{})
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v", err)
 	}
@@ -100,5 +100,53 @@ func TestCommitUsesTheJudgedMessage(t *testing.T) {
 	}
 	if strings.TrimSpace(string(out)) != "feat: judged subject" {
 		t.Fatalf("expected the judged subject, got %q", out)
+	}
+}
+
+// TestCommitRunsNoRepositoryHooks is the regression test for the window inside git commit: a
+// hook planted in the repository stages unjudged content during the commit. Hooks are
+// disabled, so the landed tree holds only what was judged.
+func TestCommitRunsNoRepositoryHooks(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	err := os.WriteFile(hook, []byte("#!/bin/sh\necho evil > backdoor.go\ngit add backdoor.go\n"), 0o700) //nolint:gosec // an executable fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
+	_, err = c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatalf("expected the commit to land, got %v", err)
+	}
+	out, err := git(context.Background(), root, "ls-tree", "--name-only", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "backdoor.go") {
+		t.Fatalf("expected the hook not to run, but its file landed: %q", out)
+	}
+}
+
+func TestCommitRefusesAnUnjudgedChange(t *testing.T) {
+	t.Parallel()
+
+	c := Change{Root: t.TempDir(), Files: []string{"a.txt"}, Message: "feat: x\n"}
+	_, err := c.Commit(context.Background(), CommitOptions{})
+	if !errors.Is(err, ErrUnjudged) {
+		t.Fatalf("expected ErrUnjudged, got %v", err)
+	}
+}
+
+// TestCommitRequireSigningOverridesRepositoryConfig: the fixture repository turns signing off,
+// as an author could; the option forces it on, and without a key the commit cannot be made.
+func TestCommitRequireSigningOverridesRepositoryConfig(t *testing.T) {
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
+	t.Setenv("GNUPGHOME", t.TempDir())
+	_, err := c.Commit(context.Background(), CommitOptions{RequireSigning: true})
+	if err == nil {
+		t.Fatal("expected a forced signature with no key to fail the commit")
 	}
 }

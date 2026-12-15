@@ -242,3 +242,14 @@ func TestLoadPolicy(t *testing.T) {
 		t.Fatal("expected malformed yaml to be refused")
 	}
 }
+
+func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
+	t.Parallel()
+
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	write(t, cfg, "commit:\n  require_signing: true\n")
+	c, err := LoadConfig(cfg)
+	if err != nil || !c.Commit.RequireSigning || c.Verify != DefaultPolicy() {
+		t.Fatalf("expected signing required and default verification, got %+v %v", c, err)
+	}
+}

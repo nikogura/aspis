@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/nikogura/aspis/pkg/repo"
+	"github.com/nikogura/aspis/pkg/verify"
 )
 
 const apacheHeader = "// Copyright 2026 Example. Licensed under the Apache License, Version 2.0.\n"
@@ -118,9 +119,9 @@ func trustProctor(t *testing.T) {
 	previousCheck := trustCheck
 	previousRules := installedRules
 	previousConfig := installedConfig
-	trustCheck = func(_ io.Writer, _ string) (rules []byte, err error) {
+	trustCheck = func(_ io.Writer, _ string) (rules []byte, cfg verify.Config, err error) {
 		rules, err = os.ReadFile(installedRules) //nolint:gosec // test fixture
-		return rules, err
+		return rules, cfg, err
 	}
 	installedRules = shippedRules(t)
 	installedConfig = filepath.Join(t.TempDir(), "absent.yaml")
@@ -165,5 +166,32 @@ func TestCommitNamesWhatIsSigned(t *testing.T) {
 	}
 	if strings.Index(out, "aspis: committing") > strings.Index(out, "aspis: committed ") {
 		t.Fatalf("expected the preview before the commit line, got:\n%s", out)
+	}
+}
+
+// TestCommitHoldsRuleFilesToTheTrustTest: a verified rule set that reads an unverified file is
+// verified in name only, so the file a rule in force reads must pass the same ownership test.
+func TestCommitHoldsRuleFilesToTheTrustTest(t *testing.T) {
+	trustProctor(t)
+	dir := t.TempDir()
+	terms := filepath.Join(dir, "terms.txt")
+	err := os.WriteFile(terms, []byte("Secret\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := filepath.Join(dir, "rules.yaml")
+	err = os.WriteFile(rules, []byte("version: 1\nrules:\n  - id: T\n    title: t\n    tier: invariant\n    kind: mechanical\n    rationale: r\n    check:\n      type: regex-forbid\n      patterns_from: terms.txt\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := installedRules
+	installedRules = rules
+	t.Cleanup(func() { installedRules = previous })
+	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
+	inDir(t, root)
+	declareOracle(t, root)
+	_, err = runCommitCommand(t, "-F", repo.MessageFile(t, "docs: add a readme\n"))
+	if !errors.Is(err, repo.ErrUntrustedProctor) {
+		t.Fatalf("expected the user-owned terms file to be refused, got %v", err)
 	}
 }

@@ -236,32 +236,49 @@ func gitInput(ctx context.Context, dir string, input []byte, args ...string) (ou
 	return out, err
 }
 
-// committedGateFile reads one of the gate's own files from HEAD and refuses a work tree that
-// disagrees with it. HEAD is the last version a human committed; the work tree is whatever the
-// author of the change wrote. A repository with no HEAD, or no committed copy, has no
-// configuration, and a copy in the work tree alone is drift until it is committed.
+// committedGateFile reads one of the gate's own files from HEAD and refuses a work tree or an
+// index that disagrees with it. HEAD is the last version a human committed; the work tree is
+// whatever the author of the change wrote. The comparison goes through git, so content filters
+// such as autocrlf do not make an honestly committed file look changed. A repository with no
+// HEAD, or no committed copy, has no configuration, and a copy in the work tree alone is drift
+// until it is committed.
 func committedGateFile(ctx context.Context, root string, name string) (data []byte, present bool, err error) {
 	var inHead bool
 	data, inHead, err = headFile(ctx, root, name)
 	if err != nil {
 		return data, present, err
 	}
-	onDisk, readErr := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // path is rooted in the repository
-	switch {
-	case errors.Is(readErr, os.ErrNotExist):
-		if inHead {
-			err = fmt.Errorf("%w: %s is committed but missing from the work tree", ErrGateConfigDrift, name)
-			return data, present, err
-		}
+	var onDisk bool
+	onDisk, err = fileExists(filepath.Join(root, name))
+	if err != nil {
+		err = fmt.Errorf("failed to read %s: %w", name, err)
 		return data, present, err
-	case readErr != nil:
-		err = fmt.Errorf("failed to read %s: %w", name, readErr)
+	}
+	switch {
+	case !inHead && !onDisk:
 		return data, present, err
 	case !inHead:
 		err = fmt.Errorf("%w: %s exists in the work tree but not in HEAD; a human commits it first", ErrGateConfigDrift, name)
 		return data, present, err
-	case !bytes.Equal(onDisk, data):
+	case !onDisk:
+		err = fmt.Errorf("%w: %s is committed but missing from the work tree", ErrGateConfigDrift, name)
+		return data, present, err
+	}
+	var same bool
+	same, err = gitQuiet(ctx, root, "diff", "--quiet", "HEAD", "--", name)
+	if err != nil {
+		return data, present, err
+	}
+	if !same {
 		err = fmt.Errorf("%w: %s in the work tree differs from HEAD; a human commits it first", ErrGateConfigDrift, name)
+		return data, present, err
+	}
+	same, err = gitQuiet(ctx, root, "diff", "--quiet", "--cached", "HEAD", "--", name)
+	if err != nil {
+		return data, present, err
+	}
+	if !same {
+		err = fmt.Errorf("%w: %s is staged with changes; a human commits it first", ErrGateConfigDrift, name)
 		return data, present, err
 	}
 	present = true
@@ -269,12 +286,17 @@ func committedGateFile(ctx context.Context, root string, name string) (data []by
 }
 
 // headFile returns the content of name at HEAD, and whether it exists there. A repository
-// with no commits has nothing at HEAD.
+// with no commits has nothing at HEAD. Only git's "no" is taken as absence; any other failure
+// is an error, so a broken repository never reads as one with no configuration.
 func headFile(ctx context.Context, root string, name string) (data []byte, present bool, err error) {
-	if !gitSucceeds(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD") {
+	var hasHead bool
+	hasHead, err = gitQuiet(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil || !hasHead {
 		return data, present, err
 	}
-	if !gitSucceeds(ctx, root, "cat-file", "-e", "HEAD:"+name) {
+	var exists bool
+	exists, err = gitQuiet(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD:"+name)
+	if err != nil || !exists {
 		return data, present, err
 	}
 	data, err = git(ctx, root, "show", "HEAD:"+name)
@@ -351,10 +373,35 @@ func Git(ctx context.Context, dir string, args ...string) (out []byte, err error
 	return out, err
 }
 
-// gitSucceeds reports whether a git command exits zero, for questions git answers with its
-// exit status, such as whether an object exists.
-func gitSucceeds(ctx context.Context, dir string, args ...string) (ok bool) {
-	_, err := git(ctx, dir, args...)
-	ok = err == nil
-	return ok
+// gitQuiet asks git a yes-or-no question answered by exit status: zero is yes, one is no, and
+// anything else is a failure that propagates rather than passing for an answer.
+func gitQuiet(ctx context.Context, dir string, args ...string) (yes bool, err error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if runErr == nil {
+		yes = true
+		return yes, err
+	}
+	var exit *exec.ExitError
+	if errors.As(runErr, &exit) && exit.ExitCode() == 1 {
+		return yes, err
+	}
+	err = fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), runErr, strings.TrimSpace(stderr.String()))
+	return yes, err
+}
+
+// fileExists reports whether path exists; absence is an answer, any other failure an error.
+func fileExists(path string) (exists bool, err error) {
+	_, statErr := os.Stat(path)
+	switch {
+	case statErr == nil:
+		exists = true
+	case errors.Is(statErr, os.ErrNotExist):
+	default:
+		err = statErr
+	}
+	return exists, err
 }

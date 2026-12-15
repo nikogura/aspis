@@ -153,8 +153,8 @@ func checkRuleFileName(id string, name string) (err error) {
 	switch {
 	case filepath.IsAbs(name):
 		err = fmt.Errorf("%w: rule %s refers to an absolute path %q; rule files live beside the rule set", ErrInvalidRuleSet, id, name)
-	case strings.Contains(name, ".."):
-		err = fmt.Errorf("%w: rule %s refers to %q, which leaves the rules directory", ErrInvalidRuleSet, id, name)
+	case name != filepath.Base(name) || name == "." || name == "..":
+		err = fmt.Errorf("%w: rule %s refers to %q; a rule file is a plain name inside the rules directory", ErrInvalidRuleSet, id, name)
 	case strings.ContainsAny(name, "$\\"):
 		err = fmt.Errorf("%w: rule %s refers to %q; the environment never chooses a rule file", ErrInvalidRuleSet, id, name)
 	}

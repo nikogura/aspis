@@ -234,3 +234,54 @@ func describe(c Change) (s string) {
 	s = fmt.Sprintf("root=%s files=%v ecosystems=%v enabled=%v", c.Root, c.Files, c.Ecosystems, c.Enabled)
 	return s
 }
+
+// TestGateConfigSurvivesContentFilters is the regression test for a bricked repository: with
+// core.autocrlf on, the work-tree copy of a committed configuration differs from the HEAD blob
+// byte for byte and yet is the same file. The comparison goes through git and must agree.
+func TestGateConfigSurvivesContentFilters(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	CommitConfig(t, root, ConfigFile, "enabled: [dco]\nchecks:\n  - name: ok\n    run: \"true\"\n")
+	ctx := context.Background()
+	_, err := git(ctx, root, "config", "core.autocrlf", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeFile(t, root, ConfigFile)
+	_, err = git(ctx, root, "checkout", "--", ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := readFile(root, ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(onDisk, "\r\n") {
+		t.Skip("git did not smudge line endings on this platform; nothing to prove")
+	}
+	c := MustLoad(t, root, "")
+	if !c.Enabled["dco"] || len(c.Checks) != 1 {
+		t.Fatalf("expected the committed configuration to be read through the filter, got %s", describe(c))
+	}
+}
+
+// TestGateConfigStagedChangeIsDrift covers the index: a staged change to the configuration with
+// the work tree restored to HEAD's content is still drift.
+func TestGateConfigStagedChangeIsDrift(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	CommitConfig(t, root, ConfigFile, "enabled: [dco]\n")
+	WriteUnstaged(t, root, ConfigFile, "enabled: [dco, public]\n")
+	ctx := context.Background()
+	_, err := git(ctx, root, "add", ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	WriteUnstaged(t, root, ConfigFile, "enabled: [dco]\n")
+	_, err = Load(ctx, root, "")
+	if !errors.Is(err, ErrGateConfigDrift) {
+		t.Fatalf("expected the staged change to be drift, got %v", err)
+	}
+}

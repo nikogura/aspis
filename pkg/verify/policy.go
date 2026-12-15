@@ -38,7 +38,16 @@ type Policy struct {
 
 // Config is the system configuration file, of which verification is one section.
 type Config struct {
-	Verify Policy `yaml:"verify"`
+	Verify Policy       `yaml:"verify"`
+	Commit CommitPolicy `yaml:"commit"`
+}
+
+// CommitPolicy governs how commits are recorded.
+type CommitPolicy struct {
+	// RequireSigning forces commit.gpgsign on for every commit the proctor records. The
+	// repository's own git configuration is writable by the author of a change, so a signing
+	// requirement that matters lives here, in the root-owned system configuration.
+	RequireSigning bool `yaml:"require_signing"`
 }
 
 // DefaultTruststore is where the trusted keys live on a machine the proctor is installed on.
@@ -56,30 +65,40 @@ func DefaultPolicy() (p Policy) {
 // LoadPolicy reads the verification policy from the system configuration at path. A missing
 // file yields the default policy; a malformed one is an error.
 func LoadPolicy(path string) (p Policy, err error) {
-	p = DefaultPolicy()
+	var cfg Config
+	cfg, err = LoadConfig(path)
+	p = cfg.Verify
+	return p, err
+}
+
+// LoadConfig reads the system configuration at path. A missing file yields the defaults; a
+// malformed one is an error.
+func LoadConfig(path string) (cfg Config, err error) {
+	cfg.Verify = DefaultPolicy()
 	var data []byte
 	data, err = os.ReadFile(path) //nolint:gosec // the configuration path is operator-supplied by design
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
-		return p, err
+		return cfg, err
 	}
 	if err != nil {
 		err = fmt.Errorf("failed to read %s: %w", path, err)
-		return p, err
+		return cfg, err
 	}
-	var cfg Config
-	err = yaml.Unmarshal(data, &cfg)
+	var read Config
+	err = yaml.Unmarshal(data, &read)
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", path, err)
-		return p, err
+		return cfg, err
 	}
-	p = p.merge(cfg.Verify)
-	err = p.Validate()
+	cfg.Verify = cfg.Verify.merge(read.Verify)
+	cfg.Commit = read.Commit
+	err = cfg.Verify.Validate()
 	if err != nil {
 		err = fmt.Errorf("%s: %w", path, err)
-		return p, err
+		return cfg, err
 	}
-	return p, err
+	return cfg, err
 }
 
 // merge overlays the fields set in other onto p.

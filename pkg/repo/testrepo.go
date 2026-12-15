@@ -112,3 +112,11 @@ func removeFile(t *testing.T, root string, name string) {
 		t.Fatalf("failed to remove %s: %v", name, err)
 	}
 }
+
+// readFile returns a work-tree file's content as a string.
+func readFile(root string, name string) (content string, err error) {
+	var data []byte
+	data, err = os.ReadFile(filepath.Join(root, name)) //nolint:gosec // test fixture
+	content = string(data)
+	return content, err
+}

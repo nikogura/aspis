@@ -173,3 +173,20 @@ func TestParseRulesInResolvesRuleFilesInsideTheRulesDirectory(t *testing.T) {
 		t.Errorf("expected a rule file without a rules directory to be refused, got %v", err)
 	}
 }
+
+func TestRuleFileNamesArePlain(t *testing.T) {
+	t.Parallel()
+
+	for _, ok := range []string{"terms.txt", "terms..txt", "forbidden-terms.v2.txt"} {
+		err := checkRuleFileName("X", ok)
+		if err != nil {
+			t.Errorf("expected %q to be accepted, got %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"sub/terms.txt", "..", ".", "../terms.txt", "/etc/terms.txt", "$HOME/terms.txt"} {
+		err := checkRuleFileName("X", bad)
+		if err == nil {
+			t.Errorf("expected %q to be refused", bad)
+		}
+	}
+}
