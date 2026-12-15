@@ -140,3 +140,24 @@ func TestCommitRefusesUntrustedProctor(t *testing.T) {
 		t.Fatalf("expected no commit, got log:\n%s", log)
 	}
 }
+
+func TestCommitNamesWhatIsSigned(t *testing.T) {
+	trustProctor(t)
+	root := repo.StageFiles(t, map[string]string{
+		"go.mod":        "module example.com/x\n\ngo 1.27\n",
+		"pkg/a.go":      apacheHeader + "package a\n",
+		"pkg/a_test.go": apacheHeader + "package a\n",
+		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
+	})
+	inDir(t, root)
+	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
+	if err != nil {
+		t.Fatalf("expected the commit to land, got %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `aspis: committing "feat(a): add the a package"`) || !strings.Contains(out, "  pkg/a.go\n") {
+		t.Fatalf("expected the subject and files to be named before signing, got:\n%s", out)
+	}
+	if strings.Index(out, "aspis: committing") > strings.Index(out, "aspis: committed ") {
+		t.Fatalf("expected the preview before the commit line, got:\n%s", out)
+	}
+}

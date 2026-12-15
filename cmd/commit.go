@@ -90,6 +90,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 		err = fmt.Errorf("%w: %d finding(s); nothing committed", ErrFindings, len(v.report.Findings))
 		return err
 	}
+	writeSigningPreview(out, v.change)
 	var hash string
 	hash, err = v.change.Commit(cmd.Context(), commitMessageFile)
 	if err != nil {
@@ -166,4 +167,21 @@ func writeVerification(out io.Writer, rep verify.Report) {
 func init() {
 	commitCmd.Flags().StringVarP(&commitMessageFile, "file", "F", "", "file holding the commit message")
 	rootCmd.AddCommand(commitCmd)
+}
+
+// writeSigningPreview names what is about to be committed, and therefore signed, before git
+// asks for the key. A signing prompt shows the key, not the commit; this puts the commit on
+// the screen a moment earlier, so the human knows which change their PIN is for.
+func writeSigningPreview(out io.Writer, chg repo.Change) {
+	subject, _, _ := strings.Cut(chg.Message, "\n")
+	fmt.Fprintf(out, "aspis: committing %q\n", strings.TrimSpace(subject))
+	const shown = 8
+	for i, f := range chg.Files {
+		if i == shown {
+			fmt.Fprintf(out, "  ... and %d more\n", len(chg.Files)-shown)
+			break
+		}
+		fmt.Fprintf(out, "  %s\n", f)
+	}
+	fmt.Fprintln(out, "aspis: signing as the git identity; the key prompt that follows is for this commit")
 }
