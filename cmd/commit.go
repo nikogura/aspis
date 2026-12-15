@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/nikogura/aspis/pkg/aspis"
 	"github.com/nikogura/aspis/pkg/repo"
 	"github.com/nikogura/aspis/pkg/verify"
 )
@@ -35,10 +37,9 @@ var (
 	installedConfig = InstalledConfig
 )
 
-// trustCheck verifies the binary, the rule set, the configuration, and the truststore before
-// a commit is recorded: ownership first, then checksum, signature, and attestation under the
-// configured policy. Package tests, which run in-process from a writable test binary, replace
-// it.
+// trustCheck establishes trust in everything the gate depends on before any of it is used,
+// and returns the bytes of the rule set it verified, so the rules parsed are the rules
+// verified. Package tests, which run in-process from a writable test binary, replace it.
 //
 //nolint:gochecknoglobals // a seam for in-process tests; production always uses the default
 var trustCheck = establishTrust
@@ -50,12 +51,15 @@ var commitCmd = &cobra.Command{
 	Long: `Runs the same judgement as check, with the commit message included, and records the change
 under the operator's git identity with a Signed-off-by trailer only when no finding stands.
 
-A change never lands under a message it was not judged with, and never through a proctor the
-author could have rewritten. Before anything is recorded, the binary, the installed rule set,
-the system configuration, and the truststore must each sit outside the repository, be owned
-by another user, and be unwritable by group or others; then the binary and rule set are
-verified by checksum, signature, and attestation under the policy in ` + InstalledConfig + `.
-Commit takes no --rules flag and ignores ASPIS_RULES for the same reason.`,
+A change never lands under a message it was not judged with, never with content the rules
+did not see, and never through a proctor the author could have rewritten. Trust comes first:
+the binary, the installed rule set, the system configuration, and the truststore must each
+sit outside the repository, be owned by another user, and be unwritable by group or others,
+and the binary and rule set are verified by checksum, signature, and attestation under the
+policy in ` + InstalledConfig + `. Only then are the verified rules parsed and run. The gate's
+own configuration is read from HEAD, never from the work tree. After the oracle has run,
+the index must still hash to what was judged, and the message committed is the message
+judged. Commit takes no --rules flag and ignores ASPIS_RULES for the same reasons.`,
 	RunE: func(cmd *cobra.Command, _ []string) (err error) {
 		err = runCommit(cmd)
 		return err
@@ -67,19 +71,30 @@ func runCommit(cmd *cobra.Command) (err error) {
 		err = ErrNoMessage
 		return err
 	}
-	rulesFile = installedRules
-	var v verdict
-	v, err = judge(cmd, commitMessageFile)
+	var chg repo.Change
+	chg, err = loadChange(cmd, commitMessageFile)
 	if err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	err = trustCheck(out, v.change.Root)
+	var rules []byte
+	rules, err = trustCheck(out, chg.Root)
 	if err != nil {
 		return err
 	}
-	if len(v.change.Files) == 0 {
+	var set aspis.RuleSet
+	set, err = aspis.ParseRulesIn(rules, filepath.Dir(installedRules))
+	if err != nil {
+		err = fmt.Errorf("failed to parse the installed rules %s: %w", installedRules, err)
+		return err
+	}
+	if len(chg.Files) == 0 {
 		err = repo.ErrNothingStaged
+		return err
+	}
+	var v verdict
+	v, err = judge(cmd, set, chg)
+	if err != nil {
 		return err
 	}
 	err = report(out, v, "text")
@@ -92,7 +107,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	}
 	writeSigningPreview(out, v.change)
 	var hash string
-	hash, err = v.change.Commit(cmd.Context(), commitMessageFile)
+	hash, err = v.change.Commit(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -101,25 +116,26 @@ func runCommit(cmd *cobra.Command) (err error) {
 }
 
 // establishTrust is the default trustCheck. Every file the gate depends on is checked for
-// ownership, and the binary and rule set are then verified under the installed policy. The
-// configuration and truststore are checked only when present, since both are optional.
-func establishTrust(out io.Writer, root string) (err error) {
+// ownership, then the binary and the rule set are verified under the installed policy. The
+// rule set is read once; the bytes verified are the bytes returned. The configuration and
+// truststore are checked only when present, since both are optional.
+func establishTrust(out io.Writer, root string) (rules []byte, err error) {
 	var exe string
 	exe, err = os.Executable()
 	if err != nil {
 		err = fmt.Errorf("%w: cannot locate the running binary: %w", repo.ErrUntrustedProctor, err)
-		return err
+		return rules, err
 	}
 	var policy verify.Policy
 	policy, err = verify.LoadPolicy(installedConfig)
 	if err != nil {
-		return err
+		return rules, err
 	}
 	uid := os.Getuid()
 	for _, path := range []string{exe, installedRules} {
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
-			return err
+			return rules, err
 		}
 	}
 	for _, path := range []string{installedConfig, policy.Truststore} {
@@ -129,18 +145,26 @@ func establishTrust(out io.Writer, root string) (err error) {
 		}
 		err = repo.TrustedPath(path, root, uid)
 		if err != nil {
-			return err
+			return rules, err
 		}
 	}
-	for _, path := range []string{exe, installedRules} {
-		var rep verify.Report
-		rep, err = verify.Verify(path, policy)
-		if err != nil {
-			return err
-		}
-		writeVerification(out, rep)
+	var rep verify.Report
+	rep, err = verify.Verify(exe, policy)
+	if err != nil {
+		return rules, err
 	}
-	return err
+	writeVerification(out, rep)
+	rules, err = os.ReadFile(installedRules) //nolint:gosec // the installed rules path is fixed
+	if err != nil {
+		err = fmt.Errorf("failed to read the installed rules %s: %w", installedRules, err)
+		return rules, err
+	}
+	rep, err = verify.VerifyBytes(installedRules, rules, policy)
+	if err != nil {
+		return rules, err
+	}
+	writeVerification(out, rep)
+	return rules, err
 }
 
 // writeVerification prints one line per artifact naming which legs ran and verified.

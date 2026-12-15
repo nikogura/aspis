@@ -153,3 +153,23 @@ func TestBaseSetIsInvariantsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRulesInResolvesRuleFilesInsideTheRulesDirectory(t *testing.T) {
+	t.Parallel()
+
+	const head = "version: 1\nrules:\n  - id: X\n    title: x\n    tier: invariant\n    kind: mechanical\n    rationale: r\n    check:\n      type: regex-forbid\n      patterns_from: "
+	set, err := ParseRulesIn([]byte(head+"terms.txt\n"), "/etc/aspis")
+	if err != nil || set.Rules[0].Check.PatternsFrom != "/etc/aspis/terms.txt" {
+		t.Fatalf("expected the file resolved inside the rules directory, got %q %v", set.Rules[0].Check.PatternsFrom, err)
+	}
+	for _, bad := range []string{"/tmp/terms.txt", "../terms.txt", "${ASPIS_CONTEXT}/terms.txt"} {
+		_, err = ParseRulesIn([]byte(head+"\""+bad+"\"\n"), "/etc/aspis")
+		if !errors.Is(err, ErrInvalidRuleSet) {
+			t.Errorf("expected %q to be refused, got %v", bad, err)
+		}
+	}
+	_, err = ParseRules([]byte(head + "terms.txt\n"))
+	if !errors.Is(err, ErrInvalidRuleSet) {
+		t.Errorf("expected a rule file without a rules directory to be refused, got %v", err)
+	}
+}

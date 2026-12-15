@@ -14,7 +14,7 @@ different context each time.
 
 The aspis was the hoplite's shield: a metre of bronze-faced wood on the left arm. It was the one piece of kit a
 hoplite could not drop with honour, because in the phalanx it covered the man beside you more than it
-covered you. The line held because every shield held. That is the job this tool does. A check that passes
+covered you. The line held because every shield held. That is the job this tool attempts to do. A check that passes
 protects everyone downstream of the change, not just the person who wrote it.
 
 The motto on the rim is *Molon Labe*: "come and take them." Leonidas answered Xerxes with it at
@@ -167,7 +167,17 @@ agent runs as, and every piece of the gate sits on the far side of it:
   configuration and truststore are held to the same ownership test.
 - **The gate's own configuration** is human-only (INV-009). A change touching `.aspis.yaml`, `.aspis/`, or
   `rules/*.yaml` is refused by `aspis commit` and lands only by a human running git directly. A change to
-  the standard is not a change under it.
+  the standard is not a change under it. The gate reads those files from HEAD, the last version a
+  human committed, never from the work tree: a work tree that disagrees with HEAD is refused outright, so an
+  unstaged exceptions file waives nothing.
+- **The judgement window is closed.** The index is hashed when the change is loaded and hashed again before
+  the commit; the oracle runs arbitrary commands in between, and anything it stages is content no rule saw,
+  so it does not land. The message committed is the message judged, passed to git from memory rather than
+  re-read from the file. Trust in the binary and the rule set is established before the rules are parsed,
+  and the bytes verified are the bytes parsed.
+- **Rule files live beside the rules.** A `patterns_from` list resolves only inside the rules directory:
+  never an absolute path, never a parent, never the environment. The forbidden-terms list for the `public`
+  gate is installed at `/etc/aspis/forbidden-terms.txt`, next to the rules, and is never committed.
 - **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,

@@ -86,3 +86,29 @@ func MustLoad(t *testing.T, root string, messagePath string) (c Change) {
 	}
 	return c
 }
+
+// CommitConfig writes one of the gate's own files and commits it on its own, as a human
+// would, leaving anything else staged as it was. The gate reads its configuration from HEAD,
+// so a test that wants a configuration commits it first.
+func CommitConfig(t *testing.T, root string, name string, content string) {
+	t.Helper()
+	WriteUnstaged(t, root, name, content)
+	ctx := context.Background()
+	_, err := git(ctx, root, "add", "--", name)
+	if err != nil {
+		t.Fatalf("failed to stage %s: %v", name, err)
+	}
+	_, err = git(ctx, root, "commit", "-q", "-m", "gate configuration", "--", name)
+	if err != nil {
+		t.Fatalf("failed to commit %s: %v", name, err)
+	}
+}
+
+// removeFile deletes a file from the work tree.
+func removeFile(t *testing.T, root string, name string) {
+	t.Helper()
+	err := os.Remove(filepath.Join(root, name))
+	if err != nil {
+		t.Fatalf("failed to remove %s: %v", name, err)
+	}
+}

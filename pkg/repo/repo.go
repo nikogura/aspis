@@ -67,11 +67,20 @@ type Change struct {
 	Enabled    map[string]bool
 	Exceptions []Exception
 	Checks     []Command
-	contents   map[string][]byte
+	// Tree is the hash of the index as it was when the change was loaded. Commit refuses to
+	// record an index that no longer hashes to it: what is judged is what lands.
+	Tree     string
+	contents map[string][]byte
 }
 
 // ErrNotRepository is returned, wrapped, when root is not inside a git work tree.
 var ErrNotRepository = errors.New("not a git repository")
+
+// ErrGateConfigDrift is returned, wrapped, when the gate's configuration in the work tree
+// differs from the last committed version. The gate reads its configuration from HEAD, the
+// version a human committed, never from the work tree, where the author of the change could
+// have written anything. A changed configuration is committed by a human first.
+var ErrGateConfigDrift = errors.New("gate configuration differs from HEAD")
 
 // Load reads the staged change at root. messagePath, when not empty, names a file holding the
 // commit message to be judged.
@@ -81,6 +90,10 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 		return c, err
 	}
 	c.Files, err = stagedFiles(ctx, c.Root)
+	if err != nil {
+		return c, err
+	}
+	c.Tree, err = indexTree(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}
@@ -95,7 +108,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 		c.Message = string(msg)
 	}
 	var cfg Config
-	cfg, err = loadConfig(c.Root)
+	cfg, err = loadConfig(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}
@@ -108,7 +121,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	for _, e := range cfg.Ecosystems {
 		c.Ecosystems[e] = true
 	}
-	c.Exceptions, err = loadExceptions(c.Root)
+	c.Exceptions, err = loadExceptions(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}
@@ -188,9 +201,31 @@ func stagedFiles(ctx context.Context, root string) (files []string, err error) {
 	return files, err
 }
 
+// indexTree hashes the index as a tree object. The same staged content always hashes the
+// same, so the hash taken at load and the hash taken at commit either agree or the index was
+// touched in between.
+func indexTree(ctx context.Context, root string) (tree string, err error) {
+	var out []byte
+	out, err = git(ctx, root, "write-tree")
+	if err != nil {
+		err = fmt.Errorf("failed to hash the index: %w", err)
+		return tree, err
+	}
+	tree = strings.TrimSpace(string(out))
+	return tree, err
+}
+
 func git(ctx context.Context, dir string, args ...string) (out []byte, err error) {
+	out, err = gitInput(ctx, dir, nil, args...)
+	return out, err
+}
+
+func gitInput(ctx context.Context, dir string, input []byte, args ...string) (out []byte, err error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err = cmd.Output()
@@ -201,15 +236,61 @@ func git(ctx context.Context, dir string, args ...string) (out []byte, err error
 	return out, err
 }
 
-func loadConfig(root string) (cfg Config, err error) {
-	var data []byte
-	data, err = os.ReadFile(filepath.Join(root, ConfigFile)) //nolint:gosec // path is rooted in the repository
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-		return cfg, err
-	}
+// committedGateFile reads one of the gate's own files from HEAD and refuses a work tree that
+// disagrees with it. HEAD is the last version a human committed; the work tree is whatever the
+// author of the change wrote. A repository with no HEAD, or no committed copy, has no
+// configuration, and a copy in the work tree alone is drift until it is committed.
+func committedGateFile(ctx context.Context, root string, name string) (data []byte, present bool, err error) {
+	var inHead bool
+	data, inHead, err = headFile(ctx, root, name)
 	if err != nil {
-		err = fmt.Errorf("failed to read %s: %w", ConfigFile, err)
+		return data, present, err
+	}
+	onDisk, readErr := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // path is rooted in the repository
+	switch {
+	case errors.Is(readErr, os.ErrNotExist):
+		if inHead {
+			err = fmt.Errorf("%w: %s is committed but missing from the work tree", ErrGateConfigDrift, name)
+			return data, present, err
+		}
+		return data, present, err
+	case readErr != nil:
+		err = fmt.Errorf("failed to read %s: %w", name, readErr)
+		return data, present, err
+	case !inHead:
+		err = fmt.Errorf("%w: %s exists in the work tree but not in HEAD; a human commits it first", ErrGateConfigDrift, name)
+		return data, present, err
+	case !bytes.Equal(onDisk, data):
+		err = fmt.Errorf("%w: %s in the work tree differs from HEAD; a human commits it first", ErrGateConfigDrift, name)
+		return data, present, err
+	}
+	present = true
+	return data, present, err
+}
+
+// headFile returns the content of name at HEAD, and whether it exists there. A repository
+// with no commits has nothing at HEAD.
+func headFile(ctx context.Context, root string, name string) (data []byte, present bool, err error) {
+	if !gitSucceeds(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD") {
+		return data, present, err
+	}
+	if !gitSucceeds(ctx, root, "cat-file", "-e", "HEAD:"+name) {
+		return data, present, err
+	}
+	data, err = git(ctx, root, "show", "HEAD:"+name)
+	if err != nil {
+		err = fmt.Errorf("failed to read %s from HEAD: %w", name, err)
+		return data, present, err
+	}
+	present = true
+	return data, present, err
+}
+
+func loadConfig(ctx context.Context, root string) (cfg Config, err error) {
+	var data []byte
+	var present bool
+	data, present, err = committedGateFile(ctx, root, ConfigFile)
+	if err != nil || !present {
 		return cfg, err
 	}
 	err = yaml.Unmarshal(data, &cfg)
@@ -220,15 +301,11 @@ func loadConfig(root string) (cfg Config, err error) {
 	return cfg, err
 }
 
-func loadExceptions(root string) (list []Exception, err error) {
+func loadExceptions(ctx context.Context, root string) (list []Exception, err error) {
 	var data []byte
-	data, err = os.ReadFile(filepath.Join(root, ExceptionsFile)) //nolint:gosec // path is rooted in the repository
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-		return list, err
-	}
-	if err != nil {
-		err = fmt.Errorf("failed to read %s: %w", ExceptionsFile, err)
+	var present bool
+	data, present, err = committedGateFile(ctx, root, ExceptionsFile)
+	if err != nil || !present {
 		return list, err
 	}
 	var file Exceptions
@@ -272,4 +349,12 @@ func detectEcosystems(root string) (eco map[string]bool) {
 func Git(ctx context.Context, dir string, args ...string) (out []byte, err error) {
 	out, err = git(ctx, dir, args...)
 	return out, err
+}
+
+// gitSucceeds reports whether a git command exits zero, for questions git answers with its
+// exit status, such as whether an object exists.
+func gitSucceeds(ctx context.Context, dir string, args ...string) (ok bool) {
+	_, err := git(ctx, dir, args...)
+	ok = err == nil
+	return ok
 }

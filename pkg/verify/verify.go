@@ -48,13 +48,22 @@ type Report struct {
 // when a required sidecar is absent or any present sidecar fails. The report is filled as far
 // as verification got.
 func Verify(path string, policy Policy) (rep Report, err error) {
-	rep.Artifact = path
 	var data []byte
 	data, err = os.ReadFile(path) //nolint:gosec // the artifact path is operator-supplied by design
 	if err != nil {
 		err = fmt.Errorf("%w: cannot read %s: %w", ErrVerification, path, err)
+		rep.Artifact = path
 		return rep, err
 	}
+	rep, err = VerifyBytes(path, data, policy)
+	return rep, err
+}
+
+// VerifyBytes verifies data as the artifact at path, whose sidecars sit beside path. A caller
+// that goes on to use the bytes passes the same buffer it verified, so what was checked is
+// what is used.
+func VerifyBytes(path string, data []byte, policy Policy) (rep Report, err error) {
+	rep.Artifact = path
 	sum := sha256.Sum256(data)
 	rep.SHA256 = hex.EncodeToString(sum[:])
 

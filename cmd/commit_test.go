@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -57,8 +58,8 @@ func TestCommitRefusesAndLeavesNothingBehind(t *testing.T) {
 	if !strings.Contains(out, "CONV-GO-002") {
 		t.Fatalf("expected the findings to be printed, got:\n%s", out)
 	}
-	if log := gitLog(t, root); log != "" {
-		t.Fatalf("expected no commit to exist, got log:\n%s", log)
+	if log := gitLog(t, root); strings.Contains(log, "feat: add a") {
+		t.Fatalf("expected the refused change not to be committed, got log:\n%s", log)
 	}
 }
 
@@ -117,7 +118,10 @@ func trustProctor(t *testing.T) {
 	previousCheck := trustCheck
 	previousRules := installedRules
 	previousConfig := installedConfig
-	trustCheck = func(_ io.Writer, _ string) (err error) { return err }
+	trustCheck = func(_ io.Writer, _ string) (rules []byte, err error) {
+		rules, err = os.ReadFile(installedRules) //nolint:gosec // test fixture
+		return rules, err
+	}
 	installedRules = shippedRules(t)
 	installedConfig = filepath.Join(t.TempDir(), "absent.yaml")
 	t.Cleanup(func() {
@@ -138,8 +142,8 @@ func TestCommitRefusesUntrustedProctor(t *testing.T) {
 	if !errors.Is(err, repo.ErrUntrustedProctor) {
 		t.Fatalf("expected the test binary to be refused as a proctor, got %v", err)
 	}
-	if log := gitLog(t, root); log != "" {
-		t.Fatalf("expected no commit, got log:\n%s", log)
+	if log := gitLog(t, root); strings.Contains(log, "docs: add a readme") {
+		t.Fatalf("expected no commit from an untrusted proctor, got log:\n%s", log)
 	}
 }
 

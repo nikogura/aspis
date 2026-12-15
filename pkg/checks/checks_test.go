@@ -23,9 +23,24 @@ func mechanical(id string, check aspis.Check, scope aspis.Scope) (r aspis.Rule) 
 	return r
 }
 
+// run stages files into a fresh repository and judges them under rule. The gate's own files,
+// .aspis.yaml and the exceptions file, are committed rather than staged, since the gate reads
+// them from HEAD and would refuse them anywhere else.
 func run(t *testing.T, rule aspis.Rule, files map[string]string, message string) (rep Report) {
 	t.Helper()
-	root := repo.StageFiles(t, files)
+	staged := map[string]string{}
+	gate := map[string]string{}
+	for name, content := range files {
+		if name == repo.ConfigFile || name == repo.ExceptionsFile {
+			gate[name] = content
+			continue
+		}
+		staged[name] = content
+	}
+	root := repo.StageFiles(t, staged)
+	for name, content := range gate {
+		repo.CommitConfig(t, root, name, content)
+	}
 	msg := ""
 	if message != "" {
 		msg = repo.MessageFile(t, message)

@@ -47,20 +47,20 @@ type verdict struct {
 	report checks.Report
 }
 
-// judge loads the rule set and the staged change, with the message in messagePath when given,
-// and runs every mechanical rule in force.
-func judge(cmd *cobra.Command, messagePath string) (v verdict, err error) {
-	var set aspis.RuleSet
-	set, err = aspis.LoadRules(rulesFile)
-	if err != nil {
-		err = fmt.Errorf("failed to load rules from %s: %w", rulesFile, err)
-		return v, err
-	}
-	v.change, err = repo.Load(cmd.Context(), ".", messagePath)
+// loadChange reads the staged change in the working directory, with the message in
+// messagePath when given.
+func loadChange(cmd *cobra.Command, messagePath string) (chg repo.Change, err error) {
+	chg, err = repo.Load(cmd.Context(), ".", messagePath)
 	if err != nil {
 		err = fmt.Errorf("failed to read the staged change: %w", err)
-		return v, err
+		return chg, err
 	}
+	return chg, err
+}
+
+// judge runs every mechanical rule in set that is in force for the change.
+func judge(cmd *cobra.Command, set aspis.RuleSet, chg repo.Change) (v verdict, err error) {
+	v.change = chg
 	v.report, err = checks.DefaultRegistry().Run(cmd.Context(), set, &v.change, time.Now())
 	if err != nil {
 		return v, err
@@ -69,8 +69,19 @@ func judge(cmd *cobra.Command, messagePath string) (v verdict, err error) {
 }
 
 func runCheck(cmd *cobra.Command) (err error) {
+	var set aspis.RuleSet
+	set, err = aspis.LoadRules(rulesFile)
+	if err != nil {
+		err = fmt.Errorf("failed to load rules from %s: %w", rulesFile, err)
+		return err
+	}
+	var chg repo.Change
+	chg, err = loadChange(cmd, checkMessageFile)
+	if err != nil {
+		return err
+	}
 	var v verdict
-	v, err = judge(cmd, checkMessageFile)
+	v, err = judge(cmd, set, chg)
 	if err != nil {
 		return err
 	}

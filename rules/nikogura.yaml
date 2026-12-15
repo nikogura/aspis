@@ -154,7 +154,7 @@ rules:
     source: memory/katn-client-anonymity
     check:
       type: regex-forbid
-      patterns_from: "${ASPIS_CONTEXT}/forbidden-terms.txt"
+      patterns_from: forbidden-terms.txt
 
   - id: INV-009
     title: Gate Configuration Is Human-Only

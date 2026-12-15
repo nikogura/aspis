@@ -16,17 +16,20 @@ func TestLoadStagedChange(t *testing.T) {
 	t.Parallel()
 
 	root := StageFiles(t, map[string]string{
-		"go.mod":                 "module example.com/x\n\ngo 1.27\n",
-		"pkg/a.go":               "package a\n",
-		".aspis.yaml":            "enabled: [dco]\necosystems: [extra]\n",
-		".aspis/exceptions.yaml": "exceptions:\n  - rule: X-1\n    reason: because\n",
+		"go.mod":   "module example.com/x\n\ngo 1.27\n",
+		"pkg/a.go": "package a\n",
 	})
+	CommitConfig(t, root, ConfigFile, "enabled: [dco]\necosystems: [extra]\n")
+	CommitConfig(t, root, ExceptionsFile, "exceptions:\n  - rule: X-1\n    reason: because\n")
 	WriteUnstaged(t, root, "PROJECT", "layout: go.kubebuilder.io/v4\n")
 	msg := MessageFile(t, "feat: add a\n\nbody\n")
 
 	c := MustLoad(t, root, msg)
-	if len(c.Files) != 4 {
-		t.Fatalf("expected 4 staged files, got %s", describe(c))
+	if len(c.Files) != 2 {
+		t.Fatalf("expected 2 staged files, got %s", describe(c))
+	}
+	if len(c.Tree) != 40 {
+		t.Fatalf("expected the index tree to be recorded, got %q", c.Tree)
 	}
 	if !c.Ecosystems["go"] || !c.Ecosystems["kubebuilder"] || !c.Ecosystems["extra"] {
 		t.Fatalf("expected go, kubebuilder and extra ecosystems, got %s", describe(c))
@@ -81,32 +84,99 @@ func TestLoadOutsideRepository(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsMalformedConfigAndExceptions(t *testing.T) {
+// TestGateConfigIsReadFromHEAD is the regression test for the open back door: the gate's own
+// files are read from the last human commit, and a work tree that disagrees is refused.
+func TestGateConfigIsReadFromHEAD(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		files map[string]string
+		name string
+		set  func(t *testing.T, root string)
+		want error
 	}{
-		{"malformed config", map[string]string{".aspis.yaml": "enabled: [\n"}},
-		{"malformed exceptions", map[string]string{".aspis/exceptions.yaml": "exceptions: [\n"}},
-		{"exception without reason", map[string]string{".aspis/exceptions.yaml": "exceptions:\n  - rule: X\n"}},
-		{"missing message file", map[string]string{"a.txt": "a\n"}},
+		{"unstaged exceptions file waives nothing", func(t *testing.T, root string) {
+			t.Helper()
+			WriteUnstaged(t, root, ExceptionsFile, "exceptions:\n  - rule: X\n    reason: sneaky\n")
+		}, ErrGateConfigDrift},
+		{"staged but uncommitted config", func(t *testing.T, root string) {
+			t.Helper()
+			WriteUnstaged(t, root, ConfigFile, "enabled: [dco]\n")
+			_, err := git(context.Background(), root, "add", ConfigFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, ErrGateConfigDrift},
+		{"committed config edited in the work tree", func(t *testing.T, root string) {
+			t.Helper()
+			CommitConfig(t, root, ConfigFile, "enabled: [dco]\n")
+			WriteUnstaged(t, root, ConfigFile, "enabled: [dco, public]\n")
+		}, ErrGateConfigDrift},
+		{"committed config deleted from the work tree", func(t *testing.T, root string) {
+			t.Helper()
+			CommitConfig(t, root, ConfigFile, "enabled: [dco]\n")
+			_, err := git(context.Background(), root, "rm", "-q", "--cached", ConfigFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			WriteUnstaged(t, root, ".keep", "")
+			removeFile(t, root, ConfigFile)
+		}, ErrGateConfigDrift},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := StageFiles(t, tc.files)
-			msg := ""
-			if tc.name == "missing message file" {
-				msg = root + "/absent-message.txt"
+			root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+			tc.set(t, root)
+			_, err := Load(context.Background(), root, "")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
 			}
-			_, err := Load(context.Background(), root, msg)
+		})
+	}
+
+	t.Run("committed config is honoured", func(t *testing.T) {
+		t.Parallel()
+		root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+		CommitConfig(t, root, ConfigFile, "enabled: [dco]\n")
+		c := MustLoad(t, root, "")
+		if !c.Enabled["dco"] {
+			t.Fatalf("expected the committed configuration to apply, got %s", describe(c))
+		}
+	})
+}
+
+func TestLoadRejectsMalformedConfigAndExceptions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{"malformed config", ConfigFile, "enabled: [\n"},
+		{"malformed exceptions", ExceptionsFile, "exceptions: [\n"},
+		{"exception without reason", ExceptionsFile, "exceptions:\n  - rule: X\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+			CommitConfig(t, root, tc.file, tc.content)
+			_, err := Load(context.Background(), root, "")
 			if err == nil {
 				t.Fatal("expected an error")
 			}
 		})
 	}
+
+	t.Run("missing message file", func(t *testing.T) {
+		t.Parallel()
+		root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+		_, err := Load(context.Background(), root, root+"/absent-message.txt")
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+	})
 }
 
 func TestExempt(t *testing.T) {

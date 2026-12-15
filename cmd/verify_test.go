@@ -63,9 +63,9 @@ func TestVerifyArtifactsUnderInstalledPolicy(t *testing.T) {
 func TestVerifyInstalledProctorUsesTrustCheck(t *testing.T) {
 	called := false
 	previous := trustCheck
-	trustCheck = func(_ io.Writer, _ string) (err error) {
+	trustCheck = func(_ io.Writer, _ string) (rules []byte, err error) {
 		called = true
-		return err
+		return rules, err
 	}
 	t.Cleanup(func() { trustCheck = previous })
 	out, err := runVerifyCommand(t)

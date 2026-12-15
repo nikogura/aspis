@@ -80,7 +80,7 @@ func compilePatterns(rule aspis.Rule) (patterns []*regexp.Regexp, err error) {
 	raw := append([]string{}, rule.Check.Patterns...)
 	if rule.Check.PatternsFrom != "" {
 		var extra []string
-		extra, err = patternsFromFile(os.ExpandEnv(rule.Check.PatternsFrom))
+		extra, err = patternsFromFile(rule.Check.PatternsFrom)
 		if err != nil {
 			return patterns, err
 		}

@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -100,7 +102,7 @@ func LoadRules(path string) (set RuleSet, err error) {
 		err = fmt.Errorf("failed to read rule set %s: %w", path, err)
 		return set, err
 	}
-	set, err = ParseRules(data)
+	set, err = ParseRulesIn(data, filepath.Dir(path))
 	if err != nil {
 		err = fmt.Errorf("failed to parse rule set %s: %w", path, err)
 		return set, err
@@ -110,6 +112,15 @@ func LoadRules(path string) (set RuleSet, err error) {
 
 // ParseRules decodes and validates a rule set from YAML.
 func ParseRules(data []byte) (set RuleSet, err error) {
+	set, err = ParseRulesIn(data, "")
+	return set, err
+}
+
+// ParseRulesIn decodes and validates a rule set whose file lives in dir. Any file a rule
+// refers to, such as a patterns list, is resolved inside dir and nowhere else: never absolute,
+// never through a parent, never through the environment. The rule set is trusted by where it
+// is installed, and what it reads must be trusted the same way.
+func ParseRulesIn(data []byte, dir string) (set RuleSet, err error) {
 	err = yaml.Unmarshal(data, &set)
 	if err != nil {
 		err = fmt.Errorf("failed to decode rule set: %w", err)
@@ -119,7 +130,35 @@ func ParseRules(data []byte) (set RuleSet, err error) {
 	if err != nil {
 		return set, err
 	}
+	for i := range set.Rules {
+		r := &set.Rules[i]
+		if r.Check == nil || r.Check.PatternsFrom == "" {
+			continue
+		}
+		err = checkRuleFileName(r.ID, r.Check.PatternsFrom)
+		if err != nil {
+			return set, err
+		}
+		if dir == "" {
+			err = fmt.Errorf("%w: rule %s reads %s but the rule set was not loaded from a directory", ErrInvalidRuleSet, r.ID, r.Check.PatternsFrom)
+			return set, err
+		}
+		r.Check.PatternsFrom = filepath.Join(dir, r.Check.PatternsFrom)
+	}
 	return set, err
+}
+
+// checkRuleFileName admits only a plain relative name inside the rules directory.
+func checkRuleFileName(id string, name string) (err error) {
+	switch {
+	case filepath.IsAbs(name):
+		err = fmt.Errorf("%w: rule %s refers to an absolute path %q; rule files live beside the rule set", ErrInvalidRuleSet, id, name)
+	case strings.Contains(name, ".."):
+		err = fmt.Errorf("%w: rule %s refers to %q, which leaves the rules directory", ErrInvalidRuleSet, id, name)
+	case strings.ContainsAny(name, "$\\"):
+		err = fmt.Errorf("%w: rule %s refers to %q; the environment never chooses a rule file", ErrInvalidRuleSet, id, name)
+	}
+	return err
 }
 
 // Validate checks the structural invariants of a rule set: a supported version, unique

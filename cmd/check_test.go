@@ -116,9 +116,9 @@ func resetCommandState() {
 	commitMessageFile = ""
 }
 
-// declareOracle gives a test repository a trivial, passing oracle through an unstaged
-// .aspis.yaml, so INV-001 has something to run and INV-009 never sees it staged.
+// declareOracle gives a test repository a trivial, passing oracle, committed the way a human
+// would commit it, since the gate reads its configuration from HEAD.
 func declareOracle(t *testing.T, root string) {
 	t.Helper()
-	repo.WriteUnstaged(t, root, ".aspis.yaml", "checks:\n  - name: ok\n    run: \"true\"\n")
+	repo.CommitConfig(t, root, repo.ConfigFile, "checks:\n  - name: ok\n    run: \"true\"\n")
 }

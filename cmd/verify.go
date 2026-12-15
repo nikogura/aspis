@@ -35,7 +35,7 @@ func runVerify(cmd *cobra.Command, args []string) (err error) {
 			err = fmt.Errorf("failed to read the working directory: %w", err)
 			return err
 		}
-		err = trustCheck(out, wd)
+		_, err = trustCheck(out, wd)
 		if err != nil {
 			return err
 		}
