@@ -116,6 +116,8 @@ func runCommit(cmd *cobra.Command) (err error) {
 		RequireSigning: cfg.Commit.RequireSigning,
 		GPG:            cfg.Tools.GPG,
 		Identity:       repo.Identity{Name: cfg.Commit.Identity.Name, Email: cfg.Commit.Identity.Email},
+		SigningKey:     cfg.Commit.SigningKey,
+		GNUPGHome:      cfg.Tools.GNUPGHome,
 	}
 	err = previewCommit(cmd.Context(), out, v.change, opts)
 	if err != nil {
@@ -255,7 +257,7 @@ func previewCommit(ctx context.Context, out io.Writer, chg repo.Change, opts rep
 func writeCommitPreview(out io.Writer, chg repo.Change, id repo.Identity, pinned bool, sign bool) {
 	subject, _, _ := strings.Cut(chg.Message, "\n")
 	fmt.Fprintf(out, "aspis: committing %q\n", strings.TrimSpace(subject))
-	source := "from the global git configuration"
+	source := "from git's system configuration"
 	if pinned {
 		source = "pinned by the system configuration"
 	}

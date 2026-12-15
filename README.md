@@ -193,19 +193,30 @@ agent runs as, and every piece of the gate sits on the far side of it:
   name looked up on `PATH`, and both pass the ownership test. The ownership test walks every directory above
   a file as well, since a file nobody can write can still be renamed aside if its directory is writable. The commit itself is built from plumbing:
   `commit-tree` on the judged tree and `update-ref` against the HEAD recorded at judgement, which is atomic,
-  runs no hook, and never consults the index at the moment of commit. The landed commit is read back and compared to
-  the judged tree and message before success is reported. With `commit.require_signing` on, signing is forced
+  runs no hook, and never consults the index at the moment of commit. The commit object is read back and
+  compared to the judged tree and message before the ref moves, so a mismatch refuses with nothing
+  published. With `commit.require_signing` on, signing is forced
   regardless of the repository's own git configuration, which the author can write. The signing decision is
   binding in both directions: when a signature is made, the format is forced to OpenPGP and the program to the
   pinned gpg, so `gpg.format` and any program the repository names play no part; when none is made, git is told
   so explicitly. Aspis never calls gpg itself; git does, and go-crypto verifies the proctor's own signatures.
-- **The identity is not the repository's to name.** A commit the proctor records is a claim about who
-  certified the change, so the author, committer, and sign-off come from `commit.identity` in the system
-  configuration when it is set, and otherwise from git's system and global configuration; the repository's
-  own `user.name` and `user.email`, which the author of the change writes, are never consulted. The identity
-  is set in the environment of the one git call that records it, and no `GIT_*` variable from the invoking
-  environment reaches any git call, since that environment is the author's too. The preview names the
-  identity and where it came from before the commit is made.
+- **The identity is not the repository's to name, nor the environment's.** A commit the proctor records is
+  a claim about who certified the change, so the author, committer, and sign-off come from `commit.identity`
+  in the system configuration when it is set, and otherwise from git's system configuration, which root
+  owns. Neither the repository's own `user.name` and `user.email`, which the author of the change writes, nor
+  the global file, which the invoking user owns and `HOME` selects, is read on any git call the proctor makes.
+  The identity is set in the environment of the one git call that records it. The preview names the identity
+  and where it came from before the commit is made.
+- **The environment is set, not inherited.** The invoking environment is the author's as much as the
+  repository is, and git and gpg read it before any configuration, so it is not passed through. Every
+  `GIT_*` variable is dropped: `GIT_DIR` and `GIT_INDEX_FILE` would redirect the repository, and
+  `GIT_CONFIG_PARAMETERS` would inject configuration. `GIT_CONFIG_GLOBAL` is set so that no global file is
+  read. `GNUPGHOME` is dropped and set to `tools.gnupg_home`, or to `.gnupg` under the home directory the
+  password database records, never the one `HOME` names, so a planted keyring holding a passphrase-free key
+  in the human's name is never consulted. The signing key is `commit.signing_key`, pinned, and a signature
+  is refused without it: `user.signingkey` in the repository is the author's to write, and a keyring the
+  author can write holds whatever keys the author imports. With the global file out of reach, the signing
+  decision lives in `commit.require_signing`, not in the user's own git configuration.
 - **Every state git knows is named.** The staged change is read by state with rename detection off, so a
   rename is an addition and a deletion and the old path is seen; a file replaced by a symbolic link is content
   to be read; a deletion is a path every path rule sees; and a state this tool does not name, such as an
@@ -222,14 +233,18 @@ agent runs as, and every piece of the gate sits on the far side of it:
   build input a repository relies on; the refusal is the honest form.
 - **The configuration is tested before it is read.** Nothing in `/etc/aspis/config.yaml` is believed, and no
   program it names runs, until the file itself has passed the ownership test.
-- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
-  allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
-  binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,
-  root-owned, with a managed `settings` file that names it; managed settings override `~/.claude`, which the
-  agent can write. The command text is normalized the way the shell normalizes it before it is matched: a
-  continuation is removed so the fragments join into one word, other line breaks separate, quotes may wrap
-  the subcommand and flag values, and a match ends at any shell metacharacter, not only at whitespace. The
-  hook has its own test cases, run by `make test`.
+- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies every git verb that records or publishes
+  history, porcelain and plumbing alike: `commit`, `push`, `commit-tree`, `update-ref`, `fast-import`,
+  `send-pack`, `merge`, `rebase`, `cherry-pick`, `revert`, `am`, and `pull`. It allows `commit` only as
+  `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a binary in a writable tree,
+  not from source. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
+  `settings` file that names it; managed settings override `~/.claude`, which the agent can write. The
+  command text is normalized the way the shell normalizes it, then matched as plain words: a continuation is
+  removed so its fragments join, other line breaks separate, quotes and backslashes disappear, `${IFS}` is a
+  space, and a match ends at any shell metacharacter. It is a tripwire, and it states what it cannot see: a
+  command word assembled from a variable or an expansion, an alias or function, a script run by name, `eval`,
+  a here-document fed to a shell, or a program that commits on the agent's behalf. The hook has its own test
+  cases, run by `make test`.
 
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
 the tests, which the author can edit along with the code. That is what the second reader is for.

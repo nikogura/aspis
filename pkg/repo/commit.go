@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
 )
 
@@ -66,10 +68,17 @@ type CommitOptions struct {
 	// changes as before. Empty leaves the program to git's configuration.
 	GPG string
 	// Identity, when set, is the author, committer, and sign-off of every commit, pinned from
-	// the system configuration. When empty the identity is read from git's system and global
-	// configuration only; the repository's own configuration, which the author of the change
-	// writes, never names who certified a change.
+	// the system configuration. When empty the identity is read from git's system
+	// configuration only; neither the global file, which the invoking user owns, nor the
+	// repository's own, which the author of the change writes, names who certified a change.
 	Identity Identity
+	// SigningKey is the key every signature is made with, pinned from the system configuration.
+	// A signature is refused without it: the repository's user.signingkey is the author's to
+	// write, and a keyring the author can write holds whatever keys the author imports.
+	SigningKey string
+	// GNUPGHome is the keyring directory the signing program uses. Empty means .gnupg under the
+	// invoking user's home directory as the password database records it, never as HOME says.
+	GNUPGHome string
 }
 
 // Commit records the judged tree as a commit on HEAD, under the pinned or trusted identity,
@@ -128,28 +137,58 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 	if err != nil {
 		return hash, err
 	}
+	var env []string
 	if sign {
-		if opts.GPG == "" {
-			err = errors.New("cannot sign: no signing program is pinned in the system configuration")
-			return hash, err
-		}
-		err = TrustedPath(opts.GPG, c.Root, os.Getuid())
+		env, err = signingEnv(c.Root, opts)
 		if err != nil {
-			err = fmt.Errorf("cannot sign: %w", err)
 			return hash, err
 		}
 	}
-	hash, err = c.record(ctx, message, parent, id, opts, sign)
+	hash, err = c.record(ctx, message, parent, id, env, signingArgs(opts, sign), sign)
 	return hash, err
 }
 
-// record builds the commit object from the judged tree and advances HEAD to it, atomically
-// against the HEAD that was read, then reads the result back. The author and committer are
-// set in the environment of the one git call that records them, so neither the repository's
-// configuration nor the invoking environment, which the author of the change controls, has a
-// say in whose name the commit carries.
-func (c *Change) record(ctx context.Context, message string, parent string, id Identity, opts CommitOptions, sign bool) (hash string, err error) {
-	args := signingArgs(opts, sign)
+// signingEnv checks everything a signature depends on and returns the environment it is made
+// in. The program must be pinned and pass the ownership test; the key must be pinned, since
+// user.signingkey in the repository is the author's to write and a keyring the author can write
+// holds whatever keys the author imports; and the keyring directory is the pinned one, or
+// .gnupg under the home directory the password database records, never the one HOME names.
+func signingEnv(root string, opts CommitOptions) (env []string, err error) {
+	if opts.GPG == "" {
+		err = errors.New("cannot sign: no signing program is pinned in the system configuration (tools.gpg)")
+		return env, err
+	}
+	err = TrustedPath(opts.GPG, root, os.Getuid())
+	if err != nil {
+		err = fmt.Errorf("cannot sign: %w", err)
+		return env, err
+	}
+	if opts.SigningKey == "" {
+		err = errors.New("cannot sign: no signing key is pinned in the system configuration (commit.signing_key)")
+		return env, err
+	}
+	home := opts.GNUPGHome
+	if home == "" {
+		var u *user.User
+		u, err = user.Current()
+		if err != nil {
+			err = fmt.Errorf("cannot sign: failed to locate the keyring: %w", err)
+			return env, err
+		}
+		home = filepath.Join(u.HomeDir, ".gnupg")
+	}
+	env = append(env, "GNUPGHOME="+home)
+	return env, err
+}
+
+// record builds the commit object from the judged tree, confirms it is what was judged, and
+// only then advances HEAD to it, atomically against the HEAD that was read. The author and
+// committer are set in the environment of the one git call that records them, so neither the
+// repository's configuration nor the invoking environment, which the author of the change
+// controls, has a say in whose name the commit carries. The object is checked before the ref
+// moves, so a mismatch refuses with nothing published rather than reporting failure over a
+// branch tip that already carries it.
+func (c *Change) record(ctx context.Context, message string, parent string, id Identity, env []string, args []string, sign bool) (hash string, err error) {
 	args = append(args, "commit-tree", c.Tree)
 	if parent != "" {
 		args = append(args, "-p", parent)
@@ -159,10 +198,10 @@ func (c *Change) record(ctx context.Context, message string, parent string, id I
 	} else {
 		args = append(args, "--no-gpg-sign")
 	}
-	env := []string{
-		"GIT_AUTHOR_NAME=" + id.Name, "GIT_AUTHOR_EMAIL=" + id.Email,
-		"GIT_COMMITTER_NAME=" + id.Name, "GIT_COMMITTER_EMAIL=" + id.Email,
-	}
+	env = append(env,
+		"GIT_AUTHOR_NAME="+id.Name, "GIT_AUTHOR_EMAIL="+id.Email,
+		"GIT_COMMITTER_NAME="+id.Name, "GIT_COMMITTER_EMAIL="+id.Email,
+	)
 	var out []byte
 	out, err = gitRun(ctx, c.Root, env, []byte(message), args...)
 	if err != nil {
@@ -170,6 +209,10 @@ func (c *Change) record(ctx context.Context, message string, parent string, id I
 		return hash, err
 	}
 	hash = strings.TrimSpace(string(out))
+	err = c.verifyBuilt(ctx, hash, message)
+	if err != nil {
+		return hash, err
+	}
 	// The old value is the HEAD that was read, or the empty string, which tells git the ref
 	// must not exist yet. Either way a racing commit makes this fail instead of being lost.
 	_, err = git(ctx, c.Root, "update-ref", "-m", "aspis commit", "HEAD", hash, parent)
@@ -177,20 +220,20 @@ func (c *Change) record(ctx context.Context, message string, parent string, id I
 		err = fmt.Errorf("failed to advance HEAD: %w", err)
 		return hash, err
 	}
-	err = c.verifyLanded(ctx, hash, message)
 	return hash, err
 }
 
 // signingArgs are the -c overrides that make the signing decision binding in both directions.
-// When signing, the format is forced to OpenPGP and the program to the pinned one, so neither
-// gpg.format nor any program the repository names can take part; signing itself is forced on
-// so the decision is not re-read from the repository. When not signing, nothing is pinned and
-// --no-gpg-sign on the command keeps the repository from signing anyway.
+// When signing, the format is forced to OpenPGP, the program to the pinned one, and the key to
+// the pinned one, so neither gpg.format, nor any program, nor any key the repository names can
+// take part; signing itself is forced on so the decision is not re-read from the repository.
+// When not signing, nothing is pinned and --no-gpg-sign on the command keeps the repository
+// from signing anyway.
 func signingArgs(opts CommitOptions, sign bool) (args []string) {
 	if !sign {
 		return args
 	}
-	args = append(args, "-c", "gpg.format=openpgp", "-c", "gpg.program="+opts.GPG, "-c", "commit.gpgsign=true")
+	args = append(args, "-c", "gpg.format=openpgp", "-c", "gpg.program="+opts.GPG, "-c", "user.signingkey="+opts.SigningKey, "-c", "commit.gpgsign=true")
 	return args
 }
 
@@ -219,10 +262,11 @@ func (c *Change) WillSign(ctx context.Context, opts CommitOptions) (sign bool, e
 }
 
 // Identity resolves who the commit is recorded under: the identity pinned in the system
-// configuration when there is one, otherwise user.name and user.email from git's system and
-// global scopes only. The repository's own configuration is never consulted, since the author
-// of the change writes it, and a commit the proctor records is a claim about who certified the
-// change. pinned reports which source answered.
+// configuration when there is one, otherwise user.name and user.email from git's system
+// configuration. The global file is not read on any call this package makes, since the
+// invoking user owns it and the environment that selects it, and the repository's own is never
+// consulted, since the author of the change writes it; a commit the proctor records is a claim
+// about who certified the change. pinned reports which source answered.
 func (c *Change) Identity(ctx context.Context, opts CommitOptions) (id Identity, pinned bool, err error) {
 	if opts.Identity.Name != "" && opts.Identity.Email != "" {
 		id = opts.Identity
@@ -238,14 +282,15 @@ func (c *Change) Identity(ctx context.Context, opts CommitOptions) (id Identity,
 		return id, pinned, err
 	}
 	if id.Name == "" || id.Email == "" {
-		err = fmt.Errorf("%w: set commit.identity in the system configuration, or user.name and user.email in the global git configuration; the repository's own configuration is not consulted", ErrNoIdentity)
+		err = fmt.Errorf("%w: set commit.identity in the system configuration, or user.name and user.email in git's system configuration; neither the global nor the repository's own configuration is consulted", ErrNoIdentity)
 		return id, pinned, err
 	}
 	return id, pinned, err
 }
 
-// trustedConfig reads one key from git's system and global configuration, the last value set
-// in either, and ignores the repository's own and any scope below it.
+// trustedConfig reads one key from the scopes above the repository, the last value set in any
+// of them, and ignores the repository's own and any scope below it. The global scope is read
+// from the file this package pins, which outside tests is no file at all.
 func trustedConfig(ctx context.Context, root string, key string) (value string, err error) {
 	var out []byte
 	var found bool
@@ -269,9 +314,10 @@ func trustedConfig(ctx context.Context, root string, key string) (value string, 
 	return value, err
 }
 
-// verifyLanded reads the commit object back, through plumbing immune to the repository's
-// encoding configuration, and confirms it carries the judged tree and message.
-func (c *Change) verifyLanded(ctx context.Context, hash string, message string) (err error) {
+// verifyBuilt reads the commit object back, through plumbing immune to the repository's
+// encoding configuration, and confirms it carries the judged tree and message, before any ref
+// points at it.
+func (c *Change) verifyBuilt(ctx context.Context, hash string, message string) (err error) {
 	var out []byte
 	out, err = git(ctx, c.Root, "cat-file", "commit", hash)
 	if err != nil {
@@ -327,7 +373,7 @@ func headCommit(ctx context.Context, root string) (hash string, err error) {
 // unchanged because that line was already there. Anything else is refused.
 func (c *Change) signedOff(ctx context.Context, id Identity) (message string, err error) {
 	trailer := "Signed-off-by: " + id.String()
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+	env := []string{"GIT_CONFIG_NOSYSTEM=1"}
 	var out []byte
 	out, err = gitRun(ctx, c.Root, env, []byte(c.Message), "interpret-trailers", "--if-exists", "addIfDifferent", "--trailer", trailer)
 	if err != nil {
@@ -348,7 +394,7 @@ func checkSignOff(judged string, signed string, trailer string) (err error) {
 	case base + trailer + "\n", base + "\n" + trailer + "\n":
 		return err
 	case base:
-		if strings.Contains(base, "\n"+trailer+"\n") {
+		if strings.HasPrefix(base, trailer+"\n") || strings.Contains(base, "\n"+trailer+"\n") {
 			return err
 		}
 		err = fmt.Errorf("%w: the sign-off %q was not added", ErrMessageRewritten, trailer)

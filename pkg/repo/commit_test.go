@@ -204,9 +204,13 @@ func TestCommitRequireSigningOverridesRepositoryConfig(t *testing.T) {
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity, RequireSigning: true, GPG: "/bin/false"})
+	_, err := c.Commit(context.Background(), CommitOptions{Identity: TestIdentity, RequireSigning: true, GPG: "/bin/false", SigningKey: "DEADBEEF"})
 	if err == nil {
 		t.Fatal("expected a forced signature through a gpg that cannot sign to fail the commit")
+	}
+	_, err = c.Commit(context.Background(), CommitOptions{Identity: TestIdentity, RequireSigning: true, GPG: "/bin/false"})
+	if err == nil || !strings.Contains(err.Error(), "signing_key") {
+		t.Fatalf("expected a signature without a pinned key to be refused by name, got %v", err)
 	}
 	out, logErr := git(context.Background(), root, "log", "--oneline")
 	if logErr == nil && len(out) != 0 {

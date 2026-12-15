@@ -264,6 +264,18 @@ func TestLoadConfigReadsTheCommitPolicy(t *testing.T) {
 	if !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("expected a half identity to be refused, got %v", err)
 	}
+
+	write(t, cfg, "commit:\n  signing_key: ABCDEF0123456789\ntools:\n  gnupg_home: /home/nik/.gnupg\n")
+	c, err = LoadConfig(cfg)
+	if err != nil || c.Commit.SigningKey != "ABCDEF0123456789" || c.Tools.GNUPGHome != "/home/nik/.gnupg" {
+		t.Fatalf("expected the signing key and keyring to be read, got %+v %v", c, err)
+	}
+
+	write(t, cfg, "tools:\n  gnupg_home: .gnupg\n")
+	_, err = LoadConfig(cfg)
+	if !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("expected a relative keyring path to be refused, got %v", err)
+	}
 }
 
 func TestLoadConfigIsStrictAndPinsTools(t *testing.T) {

@@ -243,19 +243,31 @@ func gitInput(ctx context.Context, dir string, input []byte, args ...string) (ou
 	return out, err
 }
 
-// gitEnv is the environment every git call runs with: the process environment with every
-// GIT_* variable removed, then the variables the caller sets. The invoking environment belongs
-// to the author of the change, and git reads it before any configuration: GIT_DIR and
-// GIT_INDEX_FILE would redirect the repository, GIT_CONFIG_PARAMETERS would inject
-// configuration, GIT_AUTHOR_* and GIT_COMMITTER_* would name the identity. None of it is
-// passed through; what this package wants set, it sets itself.
+// globalGitConfig is the file git reads as the global configuration on every call this
+// package makes. The global file belongs to the invoking user, who is the author of the change,
+// and the environment that selects it, HOME and XDG_CONFIG_HOME, is the author's too, so no
+// global file is read at all: the scopes left are the system file, which root owns, and the
+// repository's own, which is never trusted with anything that matters. Package tests point
+// this at a fixture to stand in for a trusted scope.
+//
+//nolint:gochecknoglobals // one process-wide path; a seam for in-process tests only
+var globalGitConfig = os.DevNull
+
+// gitEnv is the environment every git call runs with. The invoking environment belongs to the
+// author of the change, and git reads it before any configuration, so it is not passed through
+// but set: every GIT_* variable is removed, since GIT_DIR and GIT_INDEX_FILE would redirect the
+// repository, GIT_CONFIG_PARAMETERS would inject configuration, and GIT_AUTHOR_* and
+// GIT_COMMITTER_* would name the identity; GNUPGHOME is removed, since it would point the
+// signing program at a planted keyring; and GIT_CONFIG_GLOBAL is set so that HOME chooses no
+// configuration file. What this package wants set, it sets itself, after these.
 func gitEnv(extra []string) (env []string) {
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GIT_") {
+		if strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "GNUPGHOME=") {
 			continue
 		}
 		env = append(env, kv)
 	}
+	env = append(env, "GIT_CONFIG_GLOBAL="+globalGitConfig)
 	env = append(env, extra...)
 	return env
 }

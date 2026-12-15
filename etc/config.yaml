@@ -27,17 +27,29 @@ verify:
 # every commit the proctor records is made with commit.gpgsign forced on.
 #
 # identity, when set, is the author, committer, and sign-off of every commit the proctor records,
-# whatever any git configuration says. Unset, the identity comes from git's system and global
-# configuration; the repository's own user.name and user.email are never consulted, since a
-# commit the proctor records is a claim about who certified the change.
+# whatever any git configuration says. Unset, the identity comes from git's system configuration
+# (/etc/gitconfig); neither the global file, which HOME selects, nor the repository's own user.name
+# and user.email is read, since a commit the proctor records is a claim about who certified the
+# change.
+#
+# signing_key is the key every signature is made with. A signature is refused without it: the
+# repository's user.signingkey is the author's to write, and a keyring the author can write holds
+# whatever keys the author imports. The global git configuration is not read by the proctor, so
+# the signing decision lives here, in require_signing, not in the user's own commit.gpgsign.
 commit:
   require_signing: false
   # identity:
   #   name: Nik Ogura
   #   email: nik.ogura@gmail.com
+  # signing_key: 0123456789ABCDEF0123456789ABCDEF01234567
 
 # The programs the gate runs, by absolute path. A name looked up on PATH is a name the author of
 # a change can shadow with a shim; these are held to the same ownership test as the rules.
+#
+# gnupg_home is the keyring signatures are made from. Unset, it is .gnupg under the invoking
+# user's home directory as the password database records it; the GNUPGHOME and HOME variables of
+# the invoking environment are never consulted.
 tools:
   git: /usr/bin/git
   gpg: /usr/bin/gpg
+  # gnupg_home: /home/nik/.gnupg

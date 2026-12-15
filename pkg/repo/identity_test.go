@@ -37,41 +37,80 @@ func TestCommitPinsTheIdentity(t *testing.T) {
 	}
 }
 
-// TestCommitIgnoresTheRepositoryIdentity: with no pinned identity, the repository's own
-// user.name and user.email are never consulted. With no global identity either there is no
-// trusted answer and the commit is refused; with one, the commit carries it.
-func TestCommitIgnoresTheRepositoryIdentity(t *testing.T) {
+// TestCommitIgnoresTheRepositoryAndHomeIdentity: with no pinned identity, neither the
+// repository's own user.name and user.email nor a global file planted under HOME is consulted,
+// so there is no trusted answer and the commit is refused. With a trusted scope naming one,
+// the commit carries it and never the impostor's.
+func TestCommitIgnoresTheRepositoryAndHomeIdentity(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\tname = Planted Human\n\temail = planted@example.com\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
 	setLocalIdentity(t, root, "Impostor", "impostor@example.com")
 	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
-	_, err := c.Commit(ctx, CommitOptions{})
+	_, err = c.Commit(ctx, CommitOptions{})
 	if !errors.Is(err, ErrNoIdentity) {
-		t.Fatalf("expected ErrNoIdentity when only the repository names one, got %v", err)
+		t.Fatalf("expected ErrNoIdentity when only the repository and HOME name one, got %v", err)
 	}
 
-	err = os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\tname = Global Human\n\temail = global@example.com\n"), 0o600)
+	trusted := filepath.Join(t.TempDir(), "trusted.gitconfig")
+	err = os.WriteFile(trusted, []byte("[user]\n\tname = Trusted Human\n\temail = trusted@example.com\n"), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
+	previous := globalGitConfig
+	globalGitConfig = trusted
+	t.Cleanup(func() { globalGitConfig = previous })
 	id, pinned, err := c.Identity(ctx, CommitOptions{})
-	if err != nil || pinned || id.String() != "Global Human <global@example.com>" {
-		t.Fatalf("expected the global identity, unpinned, got %q pinned=%v err=%v", id, pinned, err)
+	if err != nil || pinned || id.String() != "Trusted Human <trusted@example.com>" {
+		t.Fatalf("expected the trusted identity, unpinned, got %q pinned=%v err=%v", id, pinned, err)
 	}
 	hash, err := c.Commit(ctx, CommitOptions{})
 	if err != nil {
-		t.Fatalf("expected the commit to land under the global identity, got %v", err)
+		t.Fatalf("expected the commit to land under the trusted identity, got %v", err)
 	}
 	out, err := git(ctx, root, "log", "-1", "--format=%an <%ae>%n%cn <%ce>", hash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(out), "Impostor") || !strings.Contains(string(out), "Global Human <global@example.com>") {
-		t.Fatalf("expected the global identity and never the repository's, got %q", out)
+	if strings.Contains(string(out), "Impostor") || strings.Contains(string(out), "Planted") || !strings.Contains(string(out), "Trusted Human <trusted@example.com>") {
+		t.Fatalf("expected the trusted identity and never the repository's or HOME's, got %q", out)
+	}
+}
+
+// TestSigningEnvPinsTheKeyring: GNUPGHOME from the invoking environment never reaches the
+// signing program; the pinned directory does, or the password database's home when none is
+// pinned.
+func TestSigningEnvPinsTheKeyring(t *testing.T) {
+	t.Setenv("GNUPGHOME", "/tmp/planted-keyring")
+	t.Setenv("HOME", "/tmp/planted-home")
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+
+	env, err := signingEnv(root, CommitOptions{GPG: "/bin/false", SigningKey: "DEADBEEF", GNUPGHome: "/etc/aspis/keyring"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := gitEnv(env)
+	joined := strings.Join(full, "\n")
+	if strings.Count(joined, "GNUPGHOME=") != 1 || !strings.Contains(joined, "GNUPGHOME=/etc/aspis/keyring") {
+		t.Fatalf("expected only the pinned keyring, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "GIT_CONFIG_GLOBAL="+globalGitConfig) {
+		t.Fatalf("expected the global configuration to be pinned, got:\n%s", joined)
+	}
+
+	env, err = signingEnv(root, CommitOptions{GPG: "/bin/false", SigningKey: "DEADBEEF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env) != 1 || !strings.HasPrefix(env[0], "GNUPGHOME=") || strings.Contains(env[0], "planted") {
+		t.Fatalf("expected the password database's keyring, not HOME's, got %v", env)
 	}
 }
 
@@ -112,6 +151,7 @@ func TestCheckSignOffAdmitsOnlyTheExpectedLine(t *testing.T) {
 		{name: "new block", judged: "feat: x\n\nBody.\n", signed: "feat: x\n\nBody.\n\n" + trailer + "\n", ok: true},
 		{name: "appended to block", judged: "feat: x\n\nReviewed-by: B <b@example.com>\n", signed: "feat: x\n\nReviewed-by: B <b@example.com>\n" + trailer + "\n", ok: true},
 		{name: "already present", judged: "feat: x\n\n" + trailer + "\n", signed: "feat: x\n\n" + trailer + "\n", ok: true},
+		{name: "only the trailer", judged: trailer + "\n", signed: trailer + "\n", ok: true},
 		{name: "unchanged without the line", judged: "feat: x\n\nBody.\n", signed: "feat: x\n\nBody.\n", ok: false},
 		{name: "line altered", judged: "feat: x\n\nBody.\n", signed: "feat: x\n\nBody.\n\nSigned-off-by: Injected A <a@example.com>\n", ok: false},
 		{name: "body altered", judged: "feat: x\n\nBody.\n", signed: "feat: x\n\nOther.\n\n" + trailer + "\n", ok: false},
@@ -130,9 +170,14 @@ func TestCheckSignOffAdmitsOnlyTheExpectedLine(t *testing.T) {
 func TestGitEnvDropsTheInvokingGitVariables(t *testing.T) {
 	t.Setenv("GIT_AUTHOR_NAME", "Impostor")
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'user.name=Impostor'")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/tmp/planted.gitconfig")
+	t.Setenv("GNUPGHOME", "/tmp/planted-keyring")
 	env := gitEnv([]string{"GIT_COMMITTER_NAME=Pinned"})
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "GIT_") && kv != "GIT_COMMITTER_NAME=Pinned" {
+		if strings.HasPrefix(kv, "GNUPGHOME=") {
+			t.Fatalf("expected %q to be dropped", kv)
+		}
+		if strings.HasPrefix(kv, "GIT_") && kv != "GIT_COMMITTER_NAME=Pinned" && kv != "GIT_CONFIG_GLOBAL="+globalGitConfig {
 			t.Fatalf("expected %q to be dropped", kv)
 		}
 	}

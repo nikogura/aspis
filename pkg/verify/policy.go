@@ -51,6 +51,10 @@ type Config struct {
 type Tools struct {
 	Git string `yaml:"git"`
 	GPG string `yaml:"gpg"`
+	// GNUPGHome is the keyring directory signatures are made from, by absolute path. Empty
+	// means .gnupg under the invoking user's home directory as the password database records
+	// it; the GNUPGHOME and HOME variables of the invoking environment are never consulted.
+	GNUPGHome string `yaml:"gnupg_home"`
 }
 
 // DefaultTools are where the programs live on the systems this tool is installed on.
@@ -67,8 +71,10 @@ type CommitPolicy struct {
 	RequireSigning bool `yaml:"require_signing"`
 	// Identity, when set, is the author, committer, and sign-off of every commit the proctor
 	// records, regardless of what any git configuration says. Unset, the identity comes from
-	// git's system and global configuration; the repository's own is never consulted.
+	// git's system configuration; neither the global file nor the repository's own is read.
 	Identity Identity `yaml:"identity"`
+	// SigningKey is the key every signature is made with. A signature is refused without it.
+	SigningKey string `yaml:"signing_key"`
 }
 
 // Identity is a name and address a commit is recorded under. Both fields are set, or neither.
@@ -148,8 +154,13 @@ func LoadConfig(path string) (cfg Config, err error) {
 	if read.Tools.GPG != "" {
 		cfg.Tools.GPG = read.Tools.GPG
 	}
+	cfg.Tools.GNUPGHome = read.Tools.GNUPGHome
 	if !filepath.IsAbs(cfg.Tools.Git) || !filepath.IsAbs(cfg.Tools.GPG) {
 		err = fmt.Errorf("%w: tools.git and tools.gpg are absolute paths", ErrInvalidPolicy)
+		return cfg, err
+	}
+	if cfg.Tools.GNUPGHome != "" && !filepath.IsAbs(cfg.Tools.GNUPGHome) {
+		err = fmt.Errorf("%w: tools.gnupg_home is an absolute path", ErrInvalidPolicy)
 		return cfg, err
 	}
 	err = cfg.Verify.Validate()

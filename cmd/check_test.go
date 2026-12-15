@@ -5,11 +5,13 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nikogura/aspis/pkg/checks"
 	"github.com/nikogura/aspis/pkg/repo"
 )
 
@@ -121,4 +123,24 @@ func resetCommandState() {
 func declareOracle(t *testing.T, root string) {
 	t.Helper()
 	repo.CommitConfig(t, root, repo.ConfigFile, "checks:\n  - name: ok\n    run: \"true\"\n")
+}
+
+// TestWriteJSONCountsFilesAndDeletionsApart: files is the paths with content and deleted the
+// paths removed, each under its own key, so neither count changes meaning as the other grows.
+func TestWriteJSONCountsFilesAndDeletionsApart(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	err := writeJSON(&buf, checks.Report{}, 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc jsonReport
+	err = json.Unmarshal(buf.Bytes(), &doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !doc.Pass || doc.Files != 2 || doc.Deleted != 1 {
+		t.Fatalf("expected pass with 2 files and 1 deletion, got %+v", doc)
+	}
 }

@@ -115,7 +115,7 @@ func runCheck(cmd *cobra.Command) (err error) {
 // listed only when verbose.
 func report(out io.Writer, v verdict, format string) (err error) {
 	if format == "json" {
-		err = writeJSON(out, v.report, len(v.change.Paths()))
+		err = writeJSON(out, v.report, len(v.change.Files), len(v.change.Deleted))
 		return err
 	}
 	for _, f := range v.report.Findings {
@@ -150,16 +150,18 @@ func init() {
 // jsonReport is the report as a machine-readable document, the contract an agent or an MCP
 // tool consumes.
 type jsonReport struct {
-	Pass     bool             `json:"pass"`
+	Pass bool `json:"pass"`
+	// Files counts the paths with content in the change; Deleted counts the paths it removes.
 	Files    int              `json:"files"`
+	Deleted  int              `json:"deleted"`
 	Findings []checks.Finding `json:"findings"`
 	Notes    []checks.Finding `json:"notes"`
 	Waived   []checks.Finding `json:"waived"`
 	Skipped  []string         `json:"skipped"`
 }
 
-func writeJSON(out io.Writer, rep checks.Report, files int) (err error) {
-	doc := jsonReport{Pass: len(rep.Findings) == 0, Files: files, Findings: rep.Findings, Notes: rep.Notes, Waived: rep.Waived, Skipped: rep.Skipped}
+func writeJSON(out io.Writer, rep checks.Report, files int, deleted int) (err error) {
+	doc := jsonReport{Pass: len(rep.Findings) == 0, Files: files, Deleted: deleted, Findings: rep.Findings, Notes: rep.Notes, Waived: rep.Waived, Skipped: rep.Skipped}
 	if doc.Findings == nil {
 		doc.Findings = []checks.Finding{}
 	}
