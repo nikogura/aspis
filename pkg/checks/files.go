@@ -40,7 +40,7 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 			findings = append(findings, Finding{
 				Path:         path,
 				Message:      "binary content was not scanned for forbidden patterns",
-				Reproduction: fmt.Sprintf("head -c 8000 %s | tr -cd '\\000' | wc -c", path),
+				Reproduction: fmt.Sprintf("head -c 8000 %q | tr -cd '\\000' | wc -c", path),
 				Note:         true,
 			})
 			continue
@@ -266,16 +266,18 @@ func (markdownHeadings) Run(ctx context.Context, rule aspis.Rule, chg *repo.Chan
 }
 
 // headingFindings reports ATX headings that are not in Title Case. Fenced code is skipped, with
-// the fence tracked as CommonMark defines it: a run of three or more backticks or tildes opens
-// it, and only a run of the same character at least as long, alone on its line, closes it, so
-// a fence of the other character or a shorter run inside does not end it early. Indented code
-// is skipped as well. A heading begins at column one; an indented # is a comment in code.
+// the fence tracked as CommonMark defines it: a run of three or more backticks or tildes,
+// indented by at most three spaces, opens it, and only a run of the same character at least as
+// long, alone on its line, closes it, so a fence of the other character or a shorter run inside
+// does not end it early. A fence-shaped line indented four spaces or more is indented code, not
+// a fence, and opens nothing. A heading begins at column one; an indented # is a comment in code.
 func headingFindings(path string, content string) (findings []Finding) {
 	fence := ""
 	for i, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
+		indented := strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
 		if fence == "" {
-			if opened := fenceMarker(trimmed); opened != "" {
+			if opened := fenceMarker(trimmed); opened != "" && !indented {
 				fence = opened
 				continue
 			}

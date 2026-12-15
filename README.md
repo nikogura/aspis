@@ -239,21 +239,24 @@ agent runs as, and every piece of the gate sits on the far side of it:
   build input a repository relies on; the refusal is the honest form.
 - **The configuration is tested before it is read.** Nothing in `/etc/aspis/config.yaml` is believed, and no
   program it names runs, until the file itself has passed the ownership test.
-- **The Claude Code hook** in `scripts/claude-code-hook.sh` denies every git verb that records, publishes, or
-  moves history, porcelain and plumbing alike: `commit`, `push`, `commit-tree`, `update-ref`, `hash-object`,
-  `mktag`, `fast-import`, `send-pack`, `merge`, `rebase`, `cherry-pick`, `revert`, `am`, `pull`, `reset`,
-  `symbolic-ref`, `replace`, `filter-branch`, `tag`, and `notes`; `branch`, `checkout`, and `switch` with a
-  flag that creates, moves, deletes, or forces; `config` with a value; and inline configuration, where an
-  alias could stand in for any of them. Input it cannot parse is refused, not waved through. It allows `commit` only as
-  `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a binary in a writable tree,
-  not from source. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
-  `settings` file that names it; managed settings override `~/.claude`, which the agent can write. The
-  command text is normalized the way the shell normalizes it, then matched as plain words: a continuation is
-  removed so its fragments join, other line breaks separate, quotes and backslashes disappear, `${IFS}` is a
-  space, and a match ends at any shell metacharacter. It is a tripwire, and it states what it cannot see: a
-  command word assembled from a variable or an expansion, an alias or function, a script run by name, `eval`,
-  a here-document fed to a shell, or a program that commits on the agent's behalf. The hook has its own test
-  cases, run by `make test`.
+- **The Claude Code hook** in `scripts/claude-code-hook.sh` is an allowlist. The command text is normalized
+  the way the shell normalizes it, split into the simple commands the shell would run, and every one is
+  judged. A git invocation anywhere in a simple command, by any path and through any wrapper, names one
+  verb, and the verb must be on the list of reads and staging operations; anything else is refused, `commit`
+  and `push` and every plumbing verb and every verb git has not grown yet. A few listed verbs carry their own
+  allowed flags, so `branch --merged` passes and `branch -f` does not, `restore --staged` passes and
+  `restore` does not, `reset` passes and `reset <commit>` does not, `config --get` passes and `config` with
+  a value does not. The work tree is not in the hook's custody: `stash`, like `add` and `rm`, disturbs
+  uncommitted work and records nothing, so it is allowed. Global git options are
+  refused outright, since `-c` defines configuration inline, where an alias stands in for any verb. A command
+  word that begins with `$`, and `eval`, are refused because the hook cannot read them. Input it cannot parse
+  is refused, not waved through. It allows `commit` only as `/usr/local/bin/aspis commit` by absolute path:
+  not through `PATH`, not from a binary in a writable tree, not from source. `sudo make install-hook` places
+  it under `/etc/claude-code`, root-owned, with a managed `settings` file that names it; managed settings
+  override `~/.claude`, which the agent can write. It is a tripwire, and it states what it cannot see: an
+  alias or function defined earlier, a script run by name, a here-document fed to a shell, or a program that
+  commits on the agent's behalf. The cost of the allowlist is the honest one: a verb the agent needs is
+  refused until a human adds it. The hook has its own test cases, run by `make test`.
 
 What remains inside the boundary is the repository's own oracle: `Makefile`, the linter configuration, and
 the tests, which the author can edit along with the code. That is what the second reader is for.

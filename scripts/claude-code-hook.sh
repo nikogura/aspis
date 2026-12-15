@@ -5,46 +5,43 @@
 # only way it crosses that line is through the installed aspis, which commits only when the rules pass
 # and never without a sign-off.
 #
-# This hook is a tripwire, not the wall. It normalizes the command text the way the shell would and then
-# matches plain words on the result. The normalization: a backslash-newline continuation is removed, since
-# the shell joins the fragments into one word; every other line break becomes a space; quotes and
-# backslashes are removed, since the shell removes them before the command runs, so "git", g"it", and
-# \git are all git; and the word gap spelled as ${IFS} is a space. After that a match is: git, by any
-# path, followed anywhere on the same command by a verb that records, publishes, or moves history as a
-# bare word; aspis, by any path but the installed one, followed by commit; or go run followed by commit. A
-# match ends at whitespace, the end of the text, or a shell metacharacter: a separator, a pipe, a
-# redirection, a closing parenthesis, or a backtick.
+# This hook is an allowlist. It normalizes the command text the way the shell would, splits it into the
+# simple commands the shell would run, and judges every one of them. A git invocation anywhere in a
+# simple command, by any path, through any wrapper, names one verb, and that verb is allowed only if it
+# is on the list of reads and staging operations below; a verb not on the list is refused, whatever it
+# is, including verbs git has not grown yet. A few listed verbs carry their own allowed flags, since
+# branch, checkout, switch, restore, config, remote, worktree, and reflog each read with some flags and
+# write with others. Global git options are refused outright: -c and --config-env define configuration
+# inline, where an alias stands in for any verb, and the rest redirect the repository. The proctor may
+# commit only as /usr/local/bin/aspis; any other aspis, and the proctor run from source, may check,
+# list rules, and verify, and nothing more.
 #
-# It errs toward blocking. A git command line that carries one of the verbs as a bare argument, such as
-# a log search for the word, is refused too; that cost is accepted, and the search works with the word
-# attached to its flag by an equals sign. An inline alias definition is refused outright, since an alias
-# is a verb under another name and there is no read-only use for defining one on the command line.
+# The normalization: a backslash-newline continuation is removed, since the shell joins the fragments
+# into one word; quotes and backslashes are removed, since the shell removes them before the command
+# runs; ${IFS} is a space; redirections are word gaps; and every separator, pipe, subshell, brace group,
+# and command substitution boundary ends a simple command, so each is judged on its own.
 #
-# What this hook cannot see, and does not claim to: a command word assembled from a variable or an
-# expansion, an alias or shell function defined earlier, a git alias already written into a configuration
-# file, a script run by its own name, eval over a constructed string, a here-document fed to a shell, or
-# a program that commits on the agent's behalf. The wall is the commit path itself, which runs only from
-# the installed, ownership-tested binary, with the identity, the signing key, and the keyring pinned by
-# the system configuration, and the key's passphrase, which only the human can supply.
+# A command word the hook cannot read is refused on principle: a word that begins with $ is a program
+# chosen at run time, and eval runs text the hook never saw.
 #
-# Blocked:
-#   git commit, git push                            (recording and publishing)
-#   git commit-tree, git update-ref, git hash-object, git mktag, git fast-import, git send-pack
-#                                                   (the plumbing that writes objects or refs without porcelain)
-#   git merge, git rebase, git cherry-pick, git revert, git am, git pull
-#                                                   (porcelain that records commits other than commit)
-#   git reset, git symbolic-ref, git replace, git filter-branch, git tag, git notes
-#                                                   (porcelain that moves or rewrites refs; unstage with git restore --staged)
-#   git branch, git checkout, git switch with a flag that creates, moves, deletes, or forces
-#   git config with a value, or --add, --unset, --replace-all, --edit, or a section rename
-#                                                   (writing configuration, where an alias could be defined)
-#   git -c alias.*, --config-env, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT
-#                                                   (defining an alias or injecting configuration inline)
-#   <anything>/aspis commit                         (a binary built in a tree the agent can write)
-#   aspis commit                                    (resolved through PATH, which the agent can shape)
-#   go run ... commit                               (the proctor run from source)
-# Allowed:
-#   /usr/local/bin/aspis commit                     (root-owned, mode 0755; aspis also verifies this itself)
+# What this hook cannot see, and does not claim to: an alias or shell function defined earlier, a git
+# alias already written into a configuration file, a script run by its own name, a here-document fed to
+# a shell, or a program that commits on the agent's behalf. The wall is the commit path itself, which
+# runs only from the installed, ownership-tested binary, with the identity, the signing key, and the
+# keyring pinned by the system configuration, and the key's passphrase, which only the human can supply.
+#
+# Allowed git verbs:
+#   reads      status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame
+#              grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev
+#              count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged
+#              annotate help version
+#   staging    add rm mv apply stash, restore only with --staged, reset only back to HEAD
+#   movement   fetch clone init, checkout and switch without a flag that creates, forces, or discards,
+#              branch with read flags only, remote without a write subcommand, worktree list,
+#              reflog without a subcommand, config without a value or a write flag
+# Everything else is refused, commit and push and every plumbing verb among them. The work tree is
+# not in the hook's custody: stash and add and rm all disturb uncommitted work, and none of them
+# records history or names who did.
 #
 # Install this file where the agent cannot rewrite it: managed settings under /etc/claude-code, owned
 # by root, not ~/.claude. See README.md, "Guarding the Guard".
@@ -63,71 +60,184 @@ cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 # Nothing to guard if there is no shell command (non-Bash tools).
 [ -n "$cmd" ] || exit 0
 
-# Normalize as the shell would: continuations join, other line breaks separate, quoting disappears.
+# Normalize as the shell would.
 cmd="${cmd//$'\\\n'/}"
 cmd="${cmd//$'\r'/ }"
-cmd="${cmd//$'\n'/ }"
 cmd="${cmd//\"/}"
 cmd="${cmd//\'/}"
 cmd="${cmd//\\/}"
 cmd="${cmd//'${IFS}'/ }"
 cmd="${cmd//'$IFS'/ }"
+cmd="${cmd//>/ }"
+cmd="${cmd//</ }"
+# Every boundary between simple commands becomes a line break.
+for sep in '&&' '||' ';' '|' '&' '$(' '`' '(' ')' '{' '}'; do
+  cmd="${cmd//"$sep"/$'\n'}"
+done
 
-# Where a command word may begin, and where a word ends.
-lead='(^|[[:space:];&|(=`])'
-term='([[:space:]]|$|[;&|<>)`])'
-# The rest of one command: anything up to a separator.
-rest='[^;&|`]*'
-path_prefix='([^[:space:];&|(=`]*/)?'
-git_word="${lead}${path_prefix}git[[:space:]]+"
+allowed_verbs=" status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged annotate help version --version --help add rm mv apply restore reset stash fetch clone init checkout switch branch remote worktree reflog config "
 
-# Configuration injected on the command line or in the environment, where an alias can be defined.
-if printf '%s' "$cmd" | grep -qE -- "(${git_word}(${rest}[[:space:]])?-c[[:space:]]*alias\.|${git_word}${rest}--config-env|(^|[[:space:];&|(])GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+)=)"; then
-  block "inline git configuration can define an alias for a refused verb and is refused itself."
-fi
+listed() {
+  case "$1" in *" $2 "*) return 0 ;; esac
+  return 1
+}
 
-# git, by any path, with a verb that records, publishes, or moves history as a bare word anywhere on the same command.
-verbs='(commit|push|commit-tree|update-ref|hash-object|mktag|fast-import|send-pack|merge|rebase|cherry-pick|revert|am|pull|reset|symbolic-ref|replace|filter-branch|tag|notes)'
-if printf '%s' "$cmd" | grep -qE "${git_word}(${rest}[[:space:]])?${verbs}${term}"; then
-  block "recording, publishing, or moving history is human-only. Prepare the change and hand it off, or commit through /usr/local/bin/aspis commit."
-fi
-
-# branch, checkout, and switch move refs only with a flag that creates, moves, deletes, or forces.
-ref_flag='(-[[:alnum:]]*[bBcCdDfFmM][[:alnum:]]*|--force|--orphan|--move|--delete|--copy)'
-if printf '%s' "$cmd" | grep -qE "${git_word}(${rest}[[:space:]])?(branch|checkout|switch)[[:space:]]+(${rest}[[:space:]])?${ref_flag}${term}"; then
-  block "creating, moving, deleting, or forcing a branch is human-only."
-fi
-
-# config is read-only with one key and no value; anything else writes, and a write can define an alias.
-if printf '%s' "$cmd" | grep -qE "${git_word}(${rest}[[:space:]])?config${term}"; then
-  tail="$(printf '%s' "$cmd" | sed -E "s#^.*${git_word}(${rest}[[:space:]])?config##; s#[;&|\`].*\$##")"
-  if printf '%s' "$tail" | grep -qE -- '(^|[[:space:]])(--add|--unset|--unset-all|--replace-all|--edit|-e|--remove-section|--rename-section)([[:space:]]|$)'; then
-    block "writing git configuration is human-only."
-  fi
-  words=0
-  for w in $tail; do
-    case "$w" in
-      -*) ;;
-      *) words=$((words + 1)) ;;
+# judge_git takes the tokens after the word git and refuses anything but an allowed verb with allowed flags.
+judge_git() {
+  local verb=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -C) shift 2 || return 0; continue ;;
+      -C*|--no-pager) shift; continue ;;
+      --version|--help) verb="$1"; shift; break ;;
+      -*) block "git global option $1 is refused: configuration and repository redirection belong to the human." ;;
+      *) verb="$1"; shift; break ;;
     esac
   done
-  if [ "$words" -ge 2 ] && ! printf '%s' "$tail" | grep -qE -- '(^|[[:space:]])(--get|--get-all|--get-regexp|--get-urlmatch)([[:space:]]|$)'; then
-    block "writing git configuration is human-only."
-  fi
-fi
+  [ -n "$verb" ] || return 0
+  listed "$allowed_verbs" "$verb" || block "git $verb is not an allowed verb. Recording, publishing, or moving history is human-only; prepare the change and hand it off, or commit through /usr/local/bin/aspis commit."
+  case "$verb" in
+    branch)
+      for a in "$@"; do
+        case "$a" in
+          --all|--remotes|--verbose|--list|--show-current|--merged|--no-merged|--contains|--no-contains|--points-at|--sort=*|--format=*|--color|--color=*|--no-color|--column|--column=*|--no-column|--abbrev=*|--no-abbrev) ;;
+          -*) printf '%s' "$a" | grep -qE '^-[arvl]+$' || block "git branch $a creates, moves, deletes, or forces a branch, which is human-only." ;;
+        esac
+      done ;;
+    checkout)
+      for a in "$@"; do
+        case "$a" in
+          -q|--quiet|-t|--track|--no-track|--detach|--guess|--no-guess|--progress|--no-progress|--recurse-submodules|--no-recurse-submodules) ;;
+          --) block "git checkout -- discards work in the tree; unstage with git restore --staged instead." ;;
+          -*) block "git checkout $a creates, forces, or discards, which is human-only." ;;
+        esac
+      done ;;
+    switch)
+      for a in "$@"; do
+        case "$a" in
+          -|-q|--quiet|-t|--track|--no-track|--detach|--guess|--no-guess|--progress|--no-progress|--recurse-submodules|--no-recurse-submodules) ;;
+          -*) block "git switch $a creates or forces a branch, which is human-only." ;;
+        esac
+      done ;;
+    restore)
+      local staged=no
+      for a in "$@"; do
+        case "$a" in
+          -S|--staged) staged=yes ;;
+          -W|--worktree) block "git restore --worktree discards work in the tree, which is human-only." ;;
+        esac
+      done
+      [ "$staged" = yes ] || block "git restore without --staged discards work in the tree; unstaging is git restore --staged." ;;
+    reset)
+      # Without a commit, reset returns the index, or with --hard the tree, to HEAD: the repository
+      # as it was. With a commit, it moves the branch, as update-ref does.
+      local pathspec=no
+      for a in "$@"; do
+        case "$a" in
+          --) pathspec=yes ;;
+          -*) ;;
+          *) [ "$pathspec" = yes ] || block "git reset to a commit moves the branch, which is human-only; git reset with no commit, or with -- and paths, unstages." ;;
+        esac
+      done ;;
+    remote)
+      for a in "$@"; do
+        case "$a" in
+          add|remove|rm|rename|set-url|set-head|set-branches|prune) block "git remote $a rewrites the repository's remotes, which is human-only." ;;
+        esac
+      done ;;
+    worktree)
+      [ "${1:-list}" = list ] || block "git worktree $1 is human-only; only list is allowed." ;;
+    reflog)
+      case "${1:-show}" in show|-*) ;; *) block "git reflog $1 rewrites the reflog, which is human-only." ;; esac ;;
+    config)
+      judge_config "$@" ;;
+  esac
+}
 
-# Any aspis commit that is not the installed binary by absolute path.
-aspis_pattern="${lead}"'[^[:space:];&|(=`]*aspis[[:space:]]+commit'"${term}"
-if printf '%s' "$cmd" | grep -qE "$aspis_pattern"; then
-  stripped="$(printf '%s' "$cmd" | sed -E 's#(^|[[:space:];&|(=`])/usr/local/bin/aspis[[:space:]]+commit#\1#g')"
-  if printf '%s' "$stripped" | grep -qE "$aspis_pattern"; then
-    block "only the installed proctor may commit: /usr/local/bin/aspis commit. A binary built in a writable tree is not a proctor."
+# judge_config allows reads: an explicit get or list, or one key with no value. Anything else writes.
+judge_config() {
+  local words=0 reads=no first=""
+  for a in "$@"; do
+    case "$a" in
+      --add|--unset|--unset-all|--replace-all|--edit|-e|--remove-section|--rename-section|--fixed-value) block "git config $a writes configuration, which is human-only." ;;
+      --get|--get-all|--get-regexp|--get-urlmatch|--list|-l) reads=yes ;;
+      -*) ;;
+      *) [ -n "$first" ] || first="$a"; words=$((words + 1)) ;;
+    esac
+  done
+  case "$first" in
+    set|unset|edit|add|replace-all|unset-all|rename-section|remove-section) block "git config $first writes configuration, which is human-only." ;;
+    get|list) reads=yes ;;
+  esac
+  if [ "$reads" = no ] && [ "$words" -ge 2 ]; then
+    block "git config with a value writes configuration, which is human-only."
   fi
-fi
+}
 
-go_run_pattern="${lead}"'go[[:space:]]+run[[:space:]]'"${rest}"'[[:space:]]commit'"${term}"
-if printf '%s' "$cmd" | grep -qE "$go_run_pattern"; then
-  block "the proctor is not run from source. Use /usr/local/bin/aspis commit."
-fi
+# Program names that run another command: the command word is the one after them.
+wrappers=" env sudo doas nice nohup time command exec xargs busybox "
+
+judge_segment() {
+  local -a tok=("$@")
+  [ ${#tok[@]} -gt 0 ] || return 0
+  local i=0 word
+  # An environment the agent shapes is not one git or gpg may read, wherever the assignment stands.
+  for word in "${tok[@]}"; do
+    case "$word" in
+      GIT_*=*|GNUPGHOME=*) block "$word in the environment redirects git or gpg, which is human-only." ;;
+    esac
+  done
+  # Leading assignments precede the command word.
+  while [ $i -lt ${#tok[@]} ]; do
+    case "${tok[$i]}" in
+      [A-Za-z_]*=*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  # The command word, through any wrapper.
+  while [ $i -lt ${#tok[@]} ]; do
+    word="${tok[$i]}"
+    if listed "$wrappers" "${word##*/}"; then
+      i=$((i + 1))
+      while [ $i -lt ${#tok[@]} ]; do
+        case "${tok[$i]}" in -*|[A-Za-z_]*=*) i=$((i + 1)) ;; *) break ;; esac
+      done
+      continue
+    fi
+    break
+  done
+  [ $i -lt ${#tok[@]} ] || return 0
+  word="${tok[$i]}"
+  case "$word" in
+    \$*) block "a command word chosen at run time ($word) cannot be read by the hook and is refused." ;;
+    eval) block "eval runs text the hook cannot read and is refused." ;;
+  esac
+  # Every git, aspis, and go run in the simple command, wherever it stands, is judged.
+  local j=0
+  while [ $j -lt ${#tok[@]} ]; do
+    word="${tok[$j]}"
+    case "${word##*/}" in
+      git) judge_git "${tok[@]:$((j + 1))}" ;;
+      aspis)
+        if [ "${tok[$((j + 1))]:-}" = commit ] && [ "$word" != /usr/local/bin/aspis ]; then
+          block "only the installed proctor may commit: /usr/local/bin/aspis commit. A binary built in a writable tree is not a proctor."
+        fi ;;
+      go)
+        if [ "${tok[$((j + 1))]:-}" = run ]; then
+          local k
+          for k in "${tok[@]:$((j + 2))}"; do
+            [ "$k" = commit ] && block "the proctor is not run from source. Use /usr/local/bin/aspis commit."
+          done
+        fi ;;
+    esac
+    j=$((j + 1))
+  done
+  return 0
+}
+
+while IFS= read -r segment; do
+  # shellcheck disable=SC2086 # word splitting is the point: the segment is judged as the shell would split it
+  judge_segment $segment
+done <<< "$cmd"
 
 exit 0

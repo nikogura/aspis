@@ -259,9 +259,11 @@ func (c *Change) WillSign(ctx context.Context, opts CommitOptions) (sign bool, e
 		sign = true
 		return sign, err
 	}
+	// Only the repository itself may ask; the trusted scopes were read above with their own
+	// meaning, and reading them again here would let a pinned no be outvoted by a system yes.
 	var out []byte
 	var set bool
-	out, set, err = gitMaybe(ctx, c.Root, "config", "--bool", "--get-all", "commit.gpgsign")
+	out, set, err = gitMaybe(ctx, c.Root, "config", "--local", "--bool", "--get-all", "commit.gpgsign")
 	if err != nil {
 		err = fmt.Errorf("cannot decide whether to sign: %w", err)
 		return sign, err

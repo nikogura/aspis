@@ -23,7 +23,7 @@ import (
 // way to ask the forge. An unread state is a guess.
 type ciStatus struct{}
 
-// ghRunner executes the gh CLI. Tests replace it; production uses the binary on PATH.
+// ghRunner executes the gh CLI at ghPath. Tests replace it.
 //
 //nolint:gochecknoglobals // a seam for offline tests; production always uses the default
 var ghRunner = runGH
