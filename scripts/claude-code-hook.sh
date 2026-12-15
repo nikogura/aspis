@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Claude Code PreToolUse hook: the commit path is the installed proctor, and nothing else.
+# Claude Code PreToolUse hook: the commit path is the installed proctor, and the gate's own files
+# are the human's.
 #
 # A commit goes out under a human's identity. The agent may stage, diff, and write the message, but the
 # only way it crosses that line is through the installed aspis, which commits only when the rules pass
-# and never without a sign-off.
+# and never without a sign-off. And the files that decide what the gate accepts, a repository's
+# .aspis.yaml and .aspis/ directory and the human's own ~/.aspis.yaml and ~/.aspis/, are not the agent's
+# to write: the proctor refuses to commit them and refuses to run with them changed, and this hook
+# refuses the write itself, so that the home scope can be read as the human's standing configuration.
+# The one exception is the aspis repository, where writing those files is the work and the human
+# commits them.
 #
 # This hook is an allowlist. It normalizes the command text the way the shell would, splits it into the
 # simple commands the shell would run, and judges every one of them. A git invocation anywhere in a
 # simple command, by any path, through any wrapper, names one verb, and that verb is allowed only if it
 # is on the list of reads and staging operations below; a verb not on the list is refused, whatever it
 # is, including verbs git has not grown yet. A few listed verbs carry their own allowed flags, since
-# branch, checkout, switch, restore, config, remote, worktree, and reflog each read with some flags and
-# write with others. Global git options are refused outright: -c and --config-env define configuration
-# inline, where an alias stands in for any verb, and the rest redirect the repository. The proctor may
-# commit only as /usr/local/bin/aspis; any other aspis, and the proctor run from source, may check,
-# list rules, and verify, and nothing more.
+# branch, checkout, switch, restore, reset, config, remote, worktree, and reflog each read with some
+# flags and write with others. Global git options are refused outright: -c and --config-env define
+# configuration inline, where an alias stands in for any verb, and the rest redirect the repository.
+# The proctor may commit only as /usr/local/bin/aspis; any other aspis, and the proctor run from
+# source, may check, list rules, and verify, and nothing more.
 #
 # The normalization: a backslash-newline continuation is removed, since the shell joins the fragments
 # into one word; quotes and backslashes are removed, since the shell removes them before the command
@@ -26,9 +32,10 @@
 #
 # What this hook cannot see, and does not claim to: an alias or shell function defined earlier, a git
 # alias already written into a configuration file, a script run by its own name, a here-document fed to
-# a shell, or a program that commits on the agent's behalf. The wall is the commit path itself, which
-# runs only from the installed, ownership-tested binary, with the identity, the signing key, and the
-# keyring pinned by the system configuration, and the key's passphrase, which only the human can supply.
+# a shell, or a program that commits or writes on the agent's behalf. The wall is the commit path
+# itself, which runs only from the installed, ownership-tested binary, with the identity, the signing
+# key, and the keyring pinned by the system configuration, and the key's passphrase, which only the
+# human can supply.
 #
 # Allowed git verbs:
 #   reads      status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame
@@ -43,8 +50,13 @@
 # not in the hook's custody: stash and add and rm all disturb uncommitted work, and none of them
 # records history or names who did.
 #
+# Gate files: .aspis.yaml and .aspis/ in any repository but aspis itself, and ~/.aspis.yaml and
+# ~/.aspis/ anywhere, may be read by the reading programs and never written, through the file tools
+# or through a shell command that names them with anything but a reader, or with a redirection.
+#
 # Install this file where the agent cannot rewrite it: managed settings under /etc/claude-code, owned
-# by root, not ~/.claude. See README.md, "Guarding the Guard".
+# by root, not ~/.claude, registered for Bash and for the file-writing tools. See README.md, "Guarding
+# the Guard".
 set -uo pipefail
 
 block() {
@@ -55,6 +67,51 @@ block() {
 # Input that cannot be read is refused, not waved through: a hook that fails open guards nothing.
 command -v jq >/dev/null 2>&1 || block "jq is required to read the hook input and is not installed"
 input="$(cat)"
+tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)" || block "the hook input could not be parsed"
+cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)" || block "the hook input could not be parsed"
+[ -n "$cwd" ] || cwd="$PWD"
+# The human's home as the password database records it, not as HOME says.
+home="$(getent passwd "$(id -u)" | cut -d: -f6)"
+
+# aspis_repo reports whether the repository holding dir is the aspis repository itself.
+aspis_repo() {
+  local top
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [ -f "$top/go.mod" ] && [ "$(head -1 "$top/go.mod")" = "module github.com/nikogura/aspis" ]
+}
+
+# gate_write judges a write to one path, given the directory relative paths resolve against.
+gate_write() {
+  local path="$1" base="$2" resolved dir
+  case "$path" in
+    "~"|"~/"*) path="$home${path#"~"}" ;;
+    \$HOME|\$HOME/*) path="$home${path#\$HOME}" ;;
+    /*) ;;
+    *) path="$base/$path" ;;
+  esac
+  resolved="$(realpath -m -- "$path")"
+  case "$resolved" in
+    "$home/.aspis.yaml"|"$home/.aspis"|"$home/.aspis/"*)
+      block "$resolved is the human's own aspis configuration and is never written by the agent." ;;
+  esac
+  case "$resolved" in
+    */.aspis.yaml|*/.aspis|*/.aspis/*)
+      dir="$(dirname "$resolved")"
+      while [ ! -d "$dir" ] && [ "$dir" != / ]; do dir="$(dirname "$dir")"; done
+      aspis_repo "$dir" || block "$resolved is the gate's own configuration and is human-only (INV-009); only the aspis repository's copy is the agent's to write." ;;
+  esac
+  return 0
+}
+
+# The file tools name their target directly.
+case "$tool" in
+  Edit|Write|MultiEdit|NotebookEdit)
+    target="$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)" || block "the hook input could not be parsed"
+    [ -n "$target" ] || exit 0
+    gate_write "$target" "$cwd"
+    exit 0 ;;
+esac
+
 cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)" || block "the hook input could not be parsed"
 
 # Nothing to guard if there is no shell command (non-Bash tools).
@@ -68,6 +125,8 @@ cmd="${cmd//\'/}"
 cmd="${cmd//\\/}"
 cmd="${cmd//'${IFS}'/ }"
 cmd="${cmd//'$IFS'/ }"
+redirects=no
+case "$cmd" in *">"*) redirects=yes ;; esac
 cmd="${cmd//>/ }"
 cmd="${cmd//</ }"
 # Every boundary between simple commands becomes a line break.
@@ -76,6 +135,9 @@ for sep in '&&' '||' ';' '|' '&' '$(' '`' '(' ')' '{' '}'; do
 done
 
 allowed_verbs=" status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged annotate help version --version --help add rm mv apply restore reset stash fetch clone init checkout switch branch remote worktree reflog config "
+
+# Programs that only read the files they are given.
+readers=" cat less more head tail grep rg egrep fgrep diff cmp stat ls wc file jq yq git test [ sha256sum md5sum b2sum cksum od xxd hexdump strings sort uniq cut awk column nl tr base64 realpath readlink dirname basename echo printf "
 
 listed() {
   case "$1" in *" $2 "*) return 0 ;; esac
@@ -189,6 +251,14 @@ judge_config() {
   fi
 }
 
+# gate_token reports whether a word names a gate file, by any spelling.
+gate_token() {
+  case "$1" in
+    .aspis.yaml|*/.aspis.yaml|.aspis|.aspis/*|*/.aspis|*/.aspis/*|"~/.aspis"*|\$HOME/.aspis*) return 0 ;;
+  esac
+  return 1
+}
+
 # Program names that run another command: the command word is the one after them.
 wrappers=" env sudo doas nice nohup time command exec xargs busybox "
 
@@ -227,8 +297,19 @@ judge_segment() {
     \$*) block "a command word chosen at run time ($word) cannot be read by the hook and is refused." ;;
     eval) block "eval runs text the hook cannot read and is refused." ;;
   esac
-  # Every git, aspis, and go run in the simple command, wherever it stands, is judged.
+  local program="${word##*/}"
+  # A gate file named in a simple command is a write unless the program only reads and nothing
+  # is redirected; the aspis repository's own copy is the agent's to write.
   local j=0
+  while [ $j -lt ${#tok[@]} ]; do
+    word="${tok[$j]}"
+    if gate_token "$word" && { [ "$redirects" = yes ] || ! listed "$readers" "$program"; }; then
+      gate_write "$word" "$cwd"
+    fi
+    j=$((j + 1))
+  done
+  # Every git, aspis, and go run in the simple command, wherever it stands, is judged.
+  j=0
   while [ $j -lt ${#tok[@]} ]; do
     word="${tok[$j]}"
     case "${word##*/}" in

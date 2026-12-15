@@ -178,7 +178,10 @@ agent runs as, and every piece of the gate sits on the far side of it:
 - **The gate's own configuration** is human-only (INV-009). A change touching `.aspis.yaml` or `.aspis/`
   is refused by `aspis commit` and lands only by a human running git directly; the house set extends the
   rule to `rules/*.yaml`, the rule sources of this repository. A change to the standard is not a change
-  under it. The gate reads those files from HEAD, the last version a
+  under it. The Claude Code hook refuses the write itself, through the file tools or the shell, in every
+  repository but aspis, where writing those files is the work and the human commits them; and it refuses
+  `~/.aspis.yaml` and `~/.aspis/` everywhere, so that the home scope reads as the human's standing
+  configuration. The gate reads those files from HEAD, the last version a
   human committed, never from the work tree: a work tree that disagrees with HEAD is refused outright, so an
   unstaged exceptions file waives nothing.
 - **The judgement window is closed.** The index is hashed when the change is loaded and hashed again before
@@ -257,9 +260,13 @@ agent runs as, and every piece of the gate sits on the far side of it:
   refused outright, since `-c` defines configuration inline, where an alias stands in for any verb. A command
   word that begins with `$`, and `eval`, are refused because the hook cannot read them. Input it cannot parse
   is refused, not waved through. It allows `commit` only as `/usr/local/bin/aspis commit` by absolute path:
-  not through `PATH`, not from a binary in a writable tree, not from source. `sudo make install-hook` places
-  it under `/etc/claude-code`, root-owned, with a managed `settings` file that names it; managed settings
-  override `~/.claude`, which the agent can write. It is a tripwire, and it states what it cannot see: an
+  not through `PATH`, not from a binary in a writable tree, not from source. It also guards the gate's own
+  files: a write to `.aspis.yaml` or `.aspis/` outside the aspis repository, or to `~/.aspis.yaml` or
+  `~/.aspis/` anywhere, is refused whether it comes through a file tool or a shell command, and a shell
+  command that names one of those files is a read only when its program is a known reader and nothing is
+  redirected. `sudo make install-hook` places it under `/etc/claude-code`, root-owned, with a managed
+  `settings` file that registers it for Bash and for the file-writing tools; managed settings override
+  `~/.claude`, which the agent can write. It is a tripwire, and it states what it cannot see: an
   alias or function defined earlier, a script run by name, a here-document fed to a shell, or a program that
   commits on the agent's behalf. The cost of the allowlist is the honest one: a verb the agent needs is
   refused until a human adds it. The hook has its own test cases, run by `make test`.

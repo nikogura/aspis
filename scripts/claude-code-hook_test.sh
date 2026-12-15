@@ -27,6 +27,36 @@ expect_raw() {
   fi
 }
 
+# expect_tool runs a file tool against a path from a working directory.
+expect_tool() {
+  local want="$1" tool="$2" path="$3" dir="$4" got
+  jq -cn --arg t "$tool" --arg p "$path" --arg d "$dir" '{tool_name:$t,tool_input:{file_path:$p},cwd:$d}' | bash "$hook" >/dev/null 2>&1
+  got=$?
+  if [ "$got" != "$want" ]; then
+    echo "FAIL: expected exit $want for $tool $path in $dir (got $got)"
+    fail=1
+  fi
+}
+
+# expect_in runs a shell command from a working directory.
+expect_in() {
+  local want="$1" cmd="$2" dir="$3" got
+  jq -cn --arg c "$cmd" --arg d "$dir" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}' | bash "$hook" >/dev/null 2>&1
+  got=$?
+  if [ "$got" != "$want" ]; then
+    echo "FAIL: expected exit $want for: $cmd in $dir (got $got)"
+    fail=1
+  fi
+}
+
+# A repository that is not aspis, and the aspis repository itself, for the gate-file cases.
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+git -C "$scratch" init -q
+printf 'module example.com/x\n' > "$scratch/go.mod"
+aspis_root="$(cd "$(dirname "$0")/.." && pwd)"
+home="$(getent passwd "$(id -u)" | cut -d: -f6)"
+
 # Recording and publishing.
 expect 2 'git commit -s -F msg.txt'
 expect 2 'git -C /tmp/x commit -m x'
@@ -168,6 +198,44 @@ expect 2 'git config --get user.name && git config user.name Impostor'
 expect_raw 2 'not json at all'
 expect_raw 0 '{"tool_name":"Read","tool_input":{"file_path":"x"}}'
 expect_raw 0 '{"tool_input":{}}'
+
+# Gate files through the file tools: human-only outside the aspis repository, and in the home always.
+expect_tool 2 Write "$scratch/.aspis.yaml" "$scratch"
+expect_tool 2 Edit ".aspis.yaml" "$scratch"
+expect_tool 2 Write "$scratch/.aspis/exceptions.yaml" "$scratch"
+expect_tool 2 MultiEdit ".aspis/exceptions.yaml" "$scratch"
+expect_tool 2 Write "$scratch/sub/../.aspis.yaml" "$scratch"
+expect_tool 0 Write "$scratch/README.md" "$scratch"
+expect_tool 0 Write "$scratch/docs/aspis.md" "$scratch"
+expect_tool 0 Write "$aspis_root/.aspis.yaml" "$aspis_root"
+expect_tool 0 Edit ".aspis/exceptions.yaml" "$aspis_root"
+expect_tool 0 Write "$aspis_root/rules/base.yaml" "$aspis_root"
+expect_tool 0 Write "$aspis_root/etc/config.yaml" "$aspis_root"
+expect_tool 2 Write "$home/.aspis.yaml" "$aspis_root"
+expect_tool 2 Write "$home/.aspis/exceptions.yaml" "$scratch"
+expect_tool 2 Edit "~/.aspis.yaml" "$scratch"
+expect_tool 2 Write "~/.aspis/rules/house.yaml" "$aspis_root"
+
+# Gate files through the shell: readers may read; anything else, or any redirection, is a write.
+expect_in 0 'cat .aspis.yaml' "$scratch"
+expect_in 0 'git diff .aspis.yaml' "$scratch"
+expect_in 0 'grep -n enabled .aspis/exceptions.yaml' "$scratch"
+expect_in 0 'git show HEAD:.aspis.yaml' "$scratch"
+expect_in 0 'cat ~/.aspis.yaml' "$scratch"
+expect_in 0 'yq .enabled $HOME/.aspis.yaml' "$scratch"
+expect_in 2 'echo x > .aspis.yaml' "$scratch"
+expect_in 2 'cat .aspis.yaml > copy.yaml' "$scratch"
+expect_in 2 'sed -i s/a/b/ .aspis.yaml' "$scratch"
+expect_in 2 'cp other.yaml .aspis/exceptions.yaml' "$scratch"
+expect_in 2 'tee .aspis.yaml < x' "$scratch"
+expect_in 2 'rm .aspis.yaml' "$scratch"
+expect_in 2 'mkdir -p .aspis && touch .aspis/exceptions.yaml' "$scratch"
+expect_in 2 'tee ~/.aspis.yaml' "$aspis_root"
+expect_in 2 'echo x > $HOME/.aspis/exceptions.yaml' "$aspis_root"
+expect_in 2 'cp .aspis.yaml ~/.aspis.yaml' "$aspis_root"
+expect_in 0 'sed -i s/a/b/ .aspis.yaml' "$aspis_root"
+expect_in 0 'echo x > .aspis.yaml' "$aspis_root"
+expect_in 0 'cp etc/config.yaml /tmp/aspis-config.yaml' "$aspis_root"
 
 # Over-refusal the allowlist accepts: git as an argument is judged as an invocation.
 expect 2 'grep -rn git .'
