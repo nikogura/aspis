@@ -68,6 +68,9 @@ type Change struct {
 	Enabled    map[string]bool
 	Exceptions []Exception
 	Checks     []Command
+	// Deleted lists the paths the change removes. They have no content to read, but a path rule
+	// sees them, and a change that only deletes is still a change.
+	Deleted []string
 	// Tree is the hash of the index as it was when the change was loaded. Commit refuses to
 	// record an index that no longer hashes to it: what is judged is what lands.
 	Tree     string
@@ -103,7 +106,11 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	if err != nil {
 		return c, err
 	}
-	c.Files, err = stagedFiles(ctx, c.Root)
+	c.Files, err = stagedFiles(ctx, c.Root, "ACMR")
+	if err != nil {
+		return c, err
+	}
+	c.Deleted, err = stagedFiles(ctx, c.Root, "D")
 	if err != nil {
 		return c, err
 	}
@@ -119,7 +126,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 			err = fmt.Errorf("failed to read commit message %s: %w", messagePath, err)
 			return c, err
 		}
-		c.Message = string(msg)
+		c.Message = CleanMessage(string(msg))
 	}
 	var cfg Config
 	cfg, err = loadConfig(ctx, c.Root)
@@ -199,9 +206,9 @@ func topLevel(ctx context.Context, root string) (top string, err error) {
 	return top, err
 }
 
-func stagedFiles(ctx context.Context, root string) (files []string, err error) {
+func stagedFiles(ctx context.Context, root string, filter string) (files []string, err error) {
 	var out []byte
-	out, err = git(ctx, root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+	out, err = git(ctx, root, "diff", "--cached", "--name-only", "--diff-filter="+filter, "-z")
 	if err != nil {
 		err = fmt.Errorf("failed to list staged files: %w", err)
 		return files, err
@@ -366,6 +373,13 @@ func loadExceptions(ctx context.Context, root string) (list []Exception, err err
 			err = fmt.Errorf("%s: exception %d needs a rule and a reason", ExceptionsFile, i)
 			return list, err
 		}
+		if e.Expires != "" {
+			_, parseErr := time.Parse("2006-01-02", e.Expires)
+			if parseErr != nil {
+				err = fmt.Errorf("%s: exception %d for %s has an unreadable expiry %q; a waiver that cannot expire is refused", ExceptionsFile, i, e.Rule, e.Expires)
+				return list, err
+			}
+		}
 	}
 	list = file.Exceptions
 	return list, err
@@ -459,4 +473,39 @@ func decodeStrict(data []byte, target any) (err error) {
 func TopLevel(ctx context.Context, dir string) (root string, err error) {
 	root, err = topLevel(ctx, dir)
 	return root, err
+}
+
+// CleanMessage normalises a commit message the way git's whitespace cleanup does: trailing
+// whitespace stripped from every line, runs of blank lines collapsed to one, leading and
+// trailing blank lines removed, one final newline. It runs before judgement, so the form judged
+// is the form committed.
+func CleanMessage(raw string) (clean string) {
+	var lines []string
+	blank := true
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimRight(line, " \t")
+		if line == "" {
+			if !blank {
+				lines = append(lines, "")
+			}
+			blank = true
+			continue
+		}
+		blank = false
+		lines = append(lines, line)
+	}
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return clean
+	}
+	clean = strings.Join(lines, "\n") + "\n"
+	return clean
+}
+
+// Paths lists every path the change touches: those with content and those it deletes.
+func (c *Change) Paths() (paths []string) {
+	paths = append(append(paths, c.Files...), c.Deleted...)
+	return paths
 }

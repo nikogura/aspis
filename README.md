@@ -182,11 +182,18 @@ agent runs as, and every piece of the gate sits on the far side of it:
   the `public` gate only works against the installed copy: a development run with `--rules rules/nikogura.yaml`
   would look for `rules/forbidden-terms.txt` inside the repository, which `.gitignore` keeps out of the tree.
 - **The programs are pinned.** Git and gpg run by absolute path from `/etc/aspis/config.yaml`, never by a
-  name looked up on `PATH`, and both pass the ownership test. The commit itself is built from plumbing:
+  name looked up on `PATH`, and both pass the ownership test. The ownership test walks every directory above
+  a file as well, since a file nobody can write can still be renamed aside if its directory is writable. The commit itself is built from plumbing:
   `commit-tree` on the judged tree and `update-ref` against the HEAD that was read, which is atomic, runs no
   hook, and never consults the index at the moment of commit. The landed commit is read back and compared to
   the judged tree and message before success is reported. With `commit.require_signing` on, signing is forced
-  regardless of the repository's own git configuration, which the author can write.
+  regardless of the repository's own git configuration, which the author can write. The signing decision is
+  binding in both directions: when a signature is made, the format is forced to OpenPGP and the program to the
+  pinned gpg, so `gpg.format` and any program the repository names play no part; when none is made, git is told
+  so explicitly. Aspis never calls gpg itself; git does, and go-crypto verifies the proctor's own signatures.
+- **Deletions are seen.** A path the change removes has no content to read, but every rule that judges a path
+  sees it, and a change that only deletes is still a change the gate judges and commits. Removing a rule file
+  is refused by INV-009 the same as editing one.
 - **The Claude Code hook** in `scripts/claude-code-hook.sh` denies `git commit` and `git push` outright, and
   allows `commit` only as `/usr/local/bin/aspis commit` by absolute path: not through `PATH`, not from a
   binary in a writable tree, not from source. `sudo make install-hook` places it under `/etc/claude-code`,

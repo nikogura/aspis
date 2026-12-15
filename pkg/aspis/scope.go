@@ -70,3 +70,14 @@ func (s Scope) Selects(path string) (selected bool) {
 	}
 	return selected
 }
+
+// Paths returns every changed path a rule's scope selects, including paths the change deletes.
+// Rules that judge a path rather than its content use it, so a deletion is seen.
+func (r Rule) Paths(c repo.Change) (paths []string) {
+	for _, f := range c.Paths() {
+		if r.Scope.Selects(f) {
+			paths = append(paths, f)
+		}
+	}
+	return paths
+}

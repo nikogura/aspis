@@ -314,3 +314,50 @@ func TestGateConfigRefusesUnknownFields(t *testing.T) {
 		t.Fatalf("expected the misspelled key to be refused by name, got %v", err)
 	}
 }
+
+func TestLoadSeesDeletions(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"keep.txt": "k\n", "gone.txt": "g\n"})
+	withCommit(t, root)
+	_, err := git(context.Background(), root, "rm", "-q", "gone.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	WriteUnstaged(t, root, "keep.txt", "changed\n")
+	_, err = git(context.Background(), root, "add", "keep.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := MustLoad(t, root, "")
+	if len(c.Files) != 1 || c.Files[0] != "keep.txt" || len(c.Deleted) != 1 || c.Deleted[0] != "gone.txt" {
+		t.Fatalf("expected one changed and one deleted path, got files %v deleted %v", c.Files, c.Deleted)
+	}
+	if len(c.Paths()) != 2 {
+		t.Fatalf("expected two paths, got %v", c.Paths())
+	}
+}
+
+func TestCleanMessage(t *testing.T) {
+	t.Parallel()
+
+	got := CleanMessage("\n\nfeat: x  \r\n\n\n\nBody line.\t\n\n\n")
+	want := "feat: x\n\nBody line.\n"
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+	if CleanMessage("  \n\n") != "" {
+		t.Fatal("expected a blank message to clean to nothing")
+	}
+}
+
+func TestExceptionWithUnreadableExpiryIsRefused(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	CommitConfig(t, root, ExceptionsFile, "exceptions:\n  - rule: X\n    reason: typo\n    expires: 2026-13-45\n")
+	_, err := Load(context.Background(), root, "")
+	if err == nil || !strings.Contains(err.Error(), "unreadable expiry") {
+		t.Fatalf("expected the malformed expiry to be refused, got %v", err)
+	}
+}

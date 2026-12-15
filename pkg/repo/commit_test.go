@@ -227,3 +227,39 @@ func TestCommitAppendsToAnExistingTrailerBlock(t *testing.T) {
 		t.Fatalf("expected the sign-off appended to the trailer block, got %q", body)
 	}
 }
+
+func TestWillSignRefusesAnUnreadableDecision(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	ctx := context.Background()
+	_, err := git(ctx, root, "config", "commit.gpgsign", "maybe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n"))
+	_, err = c.WillSign(ctx, CommitOptions{})
+	if err == nil {
+		t.Fatal("expected an unreadable commit.gpgsign to be an error, not a silent no")
+	}
+	_, err = c.Commit(ctx, CommitOptions{GPG: "/nonexistent/gpg"})
+	if err == nil {
+		t.Fatal("expected the commit to refuse when the signing decision cannot be read")
+	}
+}
+
+func TestCommitOfOnlyDeletions(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"gone.txt": "g\n"})
+	withCommit(t, root)
+	_, err := git(context.Background(), root, "rm", "-q", "gone.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := MustLoad(t, root, MessageFile(t, "chore: remove gone\n"))
+	_, err = c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatalf("expected a deletion-only change to be committable, got %v", err)
+	}
+}

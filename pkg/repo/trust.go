@@ -55,25 +55,51 @@ func TrustedFile(path string, uid int) (err error) {
 	return err
 }
 
-// trustedFile is the ownership and mode test on one resolved path.
+// trustedFile is the ownership and mode test on one resolved path and on every directory
+// above it. A file the invoking user cannot write can still be renamed aside and replaced if
+// any ancestor is theirs to write, so each ancestor must be owned by someone else and either
+// unwritable by group and others or sticky, the discipline sshd calls StrictModes.
 func trustedFile(resolved string, uid int) (err error) {
-	var info os.FileInfo
-	info, err = os.Stat(resolved)
+	err = checkOwnerAndMode(resolved, uid, false)
 	if err != nil {
-		err = fmt.Errorf("%w: cannot stat %s: %w", ErrUntrustedProctor, resolved, err)
 		return err
 	}
-	if info.Mode().Perm()&0o022 != 0 {
-		err = fmt.Errorf("%w: %s is writable by group or others", ErrUntrustedProctor, resolved)
+	for dir := filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
+		err = checkOwnerAndMode(dir, uid, true)
+		if err != nil {
+			err = fmt.Errorf("%w (an ancestor of %s)", err, resolved)
+			return err
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return err
+}
+
+// checkOwnerAndMode refuses a path owned by uid or writable by group or others. For a
+// directory, group or other write is tolerated when the sticky bit is set, since then only an
+// entry's owner can rename or remove it.
+func checkOwnerAndMode(path string, uid int, dir bool) (err error) {
+	var info os.FileInfo
+	info, err = os.Stat(path)
+	if err != nil {
+		err = fmt.Errorf("%w: cannot stat %s: %w", ErrUntrustedProctor, path, err)
+		return err
+	}
+	loose := info.Mode().Perm()&0o022 != 0
+	sticky := dir && info.Mode()&os.ModeSticky != 0
+	if loose && !sticky {
+		err = fmt.Errorf("%w: %s is writable by group or others", ErrUntrustedProctor, path)
 		return err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		err = fmt.Errorf("%w: cannot read the owner of %s", ErrUntrustedProctor, resolved)
+		err = fmt.Errorf("%w: cannot read the owner of %s", ErrUntrustedProctor, path)
 		return err
 	}
 	if int(stat.Uid) == uid {
-		err = fmt.Errorf("%w: %s is owned by the invoking user and could be rewritten", ErrUntrustedProctor, resolved)
+		err = fmt.Errorf("%w: %s is owned by the invoking user and could be rewritten", ErrUntrustedProctor, path)
 		return err
 	}
 	return err

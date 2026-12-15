@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,30 @@ func TestTrustedPath(t *testing.T) {
 				t.Fatalf("expected ErrUntrustedProctor, got %v", trustErr)
 			}
 		})
+	}
+}
+
+func TestTrustedPathWalksAncestors(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	loose := filepath.Join(parent, "loose")
+	err := os.MkdirAll(loose, 0o777) //nolint:gosec // deliberately loose for the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.Chmod(loose, 0o777) //nolint:gosec // deliberately loose for the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(loose, "aspis")
+	err = os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755) //nolint:gosec // an executable fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := os.Getuid() + 1
+	err = TrustedPath(exe, t.TempDir(), other)
+	if !errors.Is(err, ErrUntrustedProctor) || !strings.Contains(err.Error(), "ancestor") {
+		t.Fatalf("expected a world-writable ancestor to be refused, got %v", err)
 	}
 }

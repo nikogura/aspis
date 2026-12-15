@@ -95,7 +95,7 @@ func runCommit(cmd *cobra.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	if len(chg.Files) == 0 {
+	if len(chg.Files) == 0 && len(chg.Deleted) == 0 {
 		err = repo.ErrNothingStaged
 		return err
 	}
@@ -112,9 +112,15 @@ func runCommit(cmd *cobra.Command) (err error) {
 		err = fmt.Errorf("%w: %d finding(s); nothing committed", ErrFindings, len(v.report.Findings))
 		return err
 	}
-	writeSigningPreview(out, v.change)
+	opts := repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning, GPG: cfg.Tools.GPG}
+	var sign bool
+	sign, err = v.change.WillSign(cmd.Context(), opts)
+	if err != nil {
+		return err
+	}
+	writeCommitPreview(out, v.change, sign)
 	var hash string
-	hash, err = v.change.Commit(cmd.Context(), repo.CommitOptions{RequireSigning: cfg.Commit.RequireSigning, GPG: cfg.Tools.GPG})
+	hash, err = v.change.Commit(cmd.Context(), opts)
 	if err != nil {
 		return err
 	}
@@ -148,10 +154,16 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 		return rules, cfg, err
 	}
 	repo.SetGitPath(cfg.Tools.Git)
+	// The repository under judgement, when there is one. verify runs from anywhere, so a
+	// working directory outside any repository is simply the place the gate is being proven.
 	var root string
 	root, err = repo.TopLevel(ctx, ".")
 	if err != nil {
-		return rules, cfg, err
+		root, err = os.Getwd()
+		if err != nil {
+			err = fmt.Errorf("failed to read the working directory: %w", err)
+			return rules, cfg, err
+		}
 	}
 	must := []string{exe, installedRules, cfg.Tools.Git}
 	if cfg.Commit.RequireSigning {
@@ -218,21 +230,32 @@ func init() {
 	rootCmd.AddCommand(commitCmd)
 }
 
-// writeSigningPreview names what is about to be committed, and therefore signed, before git
-// asks for the key. A signing prompt shows the key, not the commit; this puts the commit on
-// the screen a moment earlier, so the human knows which change their PIN is for.
-func writeSigningPreview(out io.Writer, chg repo.Change) {
+// writeCommitPreview names what is about to be committed before git acts. When a signature
+// will be made it says so, because a signing prompt shows the key, not the commit, and this
+// puts the commit on the screen a moment earlier so the human knows which change their PIN is
+// for. An unsigned commit says that instead, so the audit output never claims a signature that
+// did not happen.
+func writeCommitPreview(out io.Writer, chg repo.Change, sign bool) {
 	subject, _, _ := strings.Cut(chg.Message, "\n")
 	fmt.Fprintf(out, "aspis: committing %q\n", strings.TrimSpace(subject))
 	const shown = 8
-	for i, f := range chg.Files {
+	paths := chg.Paths()
+	for i, f := range paths {
 		if i == shown {
-			fmt.Fprintf(out, "  ... and %d more\n", len(chg.Files)-shown)
+			fmt.Fprintf(out, "  ... and %d more\n", len(paths)-shown)
 			break
+		}
+		if i >= len(chg.Files) {
+			fmt.Fprintf(out, "  deleted: %s\n", f)
+			continue
 		}
 		fmt.Fprintf(out, "  %s\n", f)
 	}
-	fmt.Fprintln(out, "aspis: signing as the git identity; the key prompt that follows is for this commit")
+	if sign {
+		fmt.Fprintln(out, "aspis: signing as the git identity; the key prompt that follows is for this commit")
+		return
+	}
+	fmt.Fprintln(out, "aspis: committing unsigned; neither the system configuration nor the repository asks for a signature")
 }
 
 // trustRuleFiles holds every file a rule in force reads to the same ownership test as the rule

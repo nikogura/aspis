@@ -50,7 +50,7 @@ var trailerLine = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*: .+$`)
 // change what lands. The landed commit is read back and compared to what was judged before
 // success is reported. It returns the new commit's hash.
 func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, err error) {
-	if len(c.Files) == 0 {
+	if len(c.Files) == 0 && len(c.Deleted) == 0 {
 		err = ErrNothingStaged
 		return hash, err
 	}
@@ -81,21 +81,38 @@ func (c *Change) Commit(ctx context.Context, opts CommitOptions) (hash string, e
 	if err != nil {
 		return hash, err
 	}
-	sign := c.shouldSign(ctx, opts)
-	if sign && opts.GPG != "" {
+	var sign bool
+	sign, err = c.WillSign(ctx, opts)
+	if err != nil {
+		return hash, err
+	}
+	if sign {
+		if opts.GPG == "" {
+			err = errors.New("cannot sign: no signing program is pinned in the system configuration")
+			return hash, err
+		}
 		err = TrustedPath(opts.GPG, c.Root, os.Getuid())
 		if err != nil {
 			err = fmt.Errorf("cannot sign: %w", err)
 			return hash, err
 		}
 	}
-	args := configArgs(opts, sign)
+	hash, err = c.record(ctx, message, parent, opts, sign)
+	return hash, err
+}
+
+// record builds the commit object from the judged tree and advances HEAD to it, atomically
+// against the HEAD that was read, then reads the result back.
+func (c *Change) record(ctx context.Context, message string, parent string, opts CommitOptions, sign bool) (hash string, err error) {
+	args := signingArgs(opts, sign)
 	args = append(args, "commit-tree", c.Tree)
 	if parent != "" {
 		args = append(args, "-p", parent)
 	}
 	if sign {
 		args = append(args, "-S")
+	} else {
+		args = append(args, "--no-gpg-sign")
 	}
 	var out []byte
 	out, err = gitInput(ctx, c.Root, []byte(message), args...)
@@ -149,28 +166,41 @@ func isTrailerBlock(lines []string) (block bool) {
 	return block
 }
 
-// configArgs are the -c overrides that put signing under the operator's control rather than
-// the repository's: the gpg program when a signature is made, and signing itself when required.
-func configArgs(opts CommitOptions, sign bool) (args []string) {
-	if sign && opts.GPG != "" {
-		args = append(args, "-c", "gpg.program="+opts.GPG)
+// signingArgs are the -c overrides that make the signing decision binding in both directions.
+// When signing, the format is forced to OpenPGP and the program to the pinned one, so neither
+// gpg.format nor any program the repository names can take part; signing itself is forced on
+// so the decision is not re-read from the repository. When not signing, nothing is pinned and
+// --no-gpg-sign on the command keeps the repository from signing anyway.
+func signingArgs(opts CommitOptions, sign bool) (args []string) {
+	if !sign {
+		return args
 	}
-	if opts.RequireSigning {
-		args = append(args, "-c", "commit.gpgsign=true")
-	}
+	args = append(args, "-c", "gpg.format=openpgp", "-c", "gpg.program="+opts.GPG, "-c", "commit.gpgsign=true")
 	return args
 }
 
-// shouldSign reports whether the commit is signed: always when required, otherwise when the
-// repository's configuration asks for it, as porcelain would.
-func (c *Change) shouldSign(ctx context.Context, opts CommitOptions) (sign bool) {
+// WillSign reports whether the commit will be signed: always when required, otherwise when the
+// repository's configuration asks for it. An unset variable is a no; any other failure to
+// read it is an error, never a silent no, since the decision is then enforced in both
+// directions and a wrong no would let the repository sign with a program nobody tested.
+func (c *Change) WillSign(ctx context.Context, opts CommitOptions) (sign bool, err error) {
 	if opts.RequireSigning {
 		sign = true
-		return sign
+		return sign, err
 	}
-	out, err := git(ctx, c.Root, "config", "--bool", "--get", "commit.gpgsign")
-	sign = err == nil && strings.TrimSpace(string(out)) == "true"
-	return sign
+	var set bool
+	set, err = gitQuiet(ctx, c.Root, "config", "--bool", "--get", "commit.gpgsign")
+	if err != nil || !set {
+		return sign, err
+	}
+	var out []byte
+	out, err = git(ctx, c.Root, "config", "--bool", "--get", "commit.gpgsign")
+	if err != nil {
+		err = fmt.Errorf("cannot decide whether to sign: %w", err)
+		return sign, err
+	}
+	sign = strings.TrimSpace(string(out)) == "true"
+	return sign, err
 }
 
 // verifyLanded reads the commit object back, through plumbing immune to the repository's

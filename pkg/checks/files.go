@@ -43,6 +43,14 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 		}
 		findings = append(findings, found...)
 	}
+	if rule.Scope.Commit && chg.Message != "" {
+		var found []Finding
+		found, err = scanLines("commit", []byte(chg.Message), rule.Check.AllowMarker, patterns)
+		if err != nil {
+			return findings, err
+		}
+		findings = append(findings, found...)
+	}
 	return findings, err
 }
 
@@ -125,7 +133,7 @@ func isBinary(data []byte) (binary bool) {
 type pathForbid struct{}
 
 func (pathForbid) Run(_ context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
-	for _, path := range rule.Files(*chg) {
+	for _, path := range rule.Paths(*chg) {
 		for _, glob := range rule.Check.Paths {
 			if repo.PathMatches(glob, path) {
 				findings = append(findings, Finding{
@@ -205,9 +213,8 @@ func (termFrequency) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change)
 		if err != nil {
 			return findings, err
 		}
-		lower := strings.ToLower(string(data))
 		for _, limit := range rule.Check.Terms {
-			count := strings.Count(lower, strings.ToLower(limit.Term))
+			count := countWord(string(data), limit.Term)
 			if count > limit.Max {
 				findings = append(findings, Finding{
 					Path:         path,
@@ -335,4 +342,12 @@ func lastLines(out string, n int) (tail string) {
 	}
 	tail = strings.Join(lines, " | ")
 	return tail
+}
+
+// countWord counts whole-word, case-insensitive occurrences of term, so "seam" does not count
+// "seamless".
+func countWord(text string, term string) (count int) {
+	re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(term) + `\b`)
+	count = len(re.FindAllStringIndex(text, -1))
+	return count
 }

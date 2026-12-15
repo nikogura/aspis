@@ -71,7 +71,7 @@ func judge(cmd *cobra.Command, set aspis.RuleSet, chg repo.Change) (v verdict, e
 }
 
 func runCheck(cmd *cobra.Command) (err error) {
-	adviseWithInstalledTools()
+	adviseWithInstalledTools(cmd.ErrOrStderr())
 	var set aspis.RuleSet
 	set, err = aspis.LoadRules(rulesFile)
 	if err != nil {
@@ -103,7 +103,7 @@ func runCheck(cmd *cobra.Command) (err error) {
 // listed only when verbose.
 func report(out io.Writer, v verdict, format string) (err error) {
 	if format == "json" {
-		err = writeJSON(out, v.report, len(v.change.Files))
+		err = writeJSON(out, v.report, len(v.change.Paths()))
 		return err
 	}
 	for _, f := range v.report.Findings {
@@ -121,7 +121,7 @@ func report(out io.Writer, v verdict, format string) (err error) {
 		}
 	}
 	if len(v.report.Findings) == 0 {
-		fmt.Fprintf(out, "aspis: %d staged file(s) pass; %d waived, %d skipped\n", len(v.change.Files), len(v.report.Waived), len(v.report.Skipped))
+		fmt.Fprintf(out, "aspis: %d staged path(s) pass; %d waived, %d skipped\n", len(v.change.Paths()), len(v.report.Waived), len(v.report.Skipped))
 	}
 	return err
 }
@@ -173,10 +173,12 @@ func writeJSON(out io.Writer, rep checks.Report, files int) (err error) {
 // adviseWithInstalledTools points advisory commands at the installed git when the system
 // configuration names one that exists, and otherwise leaves git to PATH. Advice is not a
 // commit: the pinned, ownership-tested path matters when something lands, and commit
-// establishes it itself before its first git command.
-func adviseWithInstalledTools() {
+// establishes it itself before its first git command. A configuration that cannot be read is
+// said so, never silently ignored.
+func adviseWithInstalledTools(errOut io.Writer) {
 	cfg, err := verify.LoadConfig(installedConfig)
 	if err != nil {
+		fmt.Fprintf(errOut, "note: the system configuration was not used: %v\n", err)
 		return
 	}
 	_, err = os.Stat(cfg.Tools.Git)

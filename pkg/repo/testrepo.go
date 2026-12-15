@@ -120,3 +120,12 @@ func readFile(root string, name string) (content string, err error) {
 	content = string(data)
 	return content, err
 }
+
+// withCommit commits everything staged so later tests have a HEAD to change against.
+func withCommit(t *testing.T, root string) {
+	t.Helper()
+	_, err := git(context.Background(), root, "commit", "-q", "-m", "base")
+	if err != nil {
+		t.Fatalf("failed to commit the base: %v", err)
+	}
+}

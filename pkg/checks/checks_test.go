@@ -375,3 +375,55 @@ func TestCIStatus(t *testing.T) {
 		}
 	})
 }
+
+func TestPathForbidSeesDeletions(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("H", aspis.Check{Type: "path-forbid", Paths: []string{"rules/*.yaml"}}, aspis.Scope{})
+	root := repo.StageFiles(t, map[string]string{"rules/base.yaml": "version: 1\n", "a.txt": "a\n"})
+	_, err := repo.Git(context.Background(), root, "commit", "-q", "-m", "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.Git(context.Background(), root, "rm", "-q", "rules/base.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chg := repo.MustLoad(t, root, "")
+	rep, err := DefaultRegistry().Run(context.Background(), aspis.RuleSet{Version: 1, Rules: []aspis.Rule{rule}}, &chg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != "rules/base.yaml" {
+		t.Fatalf("expected the deleted rule file to be a finding, got %+v", rep.Findings)
+	}
+}
+
+func TestRegexForbidScansTheCommitMessageWhenScoped(t *testing.T) {
+	t.Parallel()
+
+	scoped := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AcmeCorp`}}, aspis.Scope{Commit: true, Paths: []string{"**/*.md"}})
+	rep := run(t, scoped, map[string]string{"a.txt": "clean\n"}, "feat: met AcmeCorp today\n")
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != "commit" || rep.Findings[0].Line != 1 {
+		t.Fatalf("expected a finding on the commit message, got %+v", rep.Findings)
+	}
+	unscoped := mechanical("U", aspis.Check{Type: "regex-forbid", Patterns: []string{`AcmeCorp`}}, aspis.Scope{Paths: []string{"**/*.md"}})
+	rep = run(t, unscoped, map[string]string{"a.txt": "clean\n"}, "feat: met AcmeCorp today\n")
+	if len(rep.Findings) != 0 {
+		t.Fatalf("expected a rule without commit scope to leave the message alone, got %+v", rep.Findings)
+	}
+}
+
+func TestTermFrequencyCountsWholeWords(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("C", aspis.Check{Type: "term-frequency", Terms: []aspis.TermLimit{{Term: "seam", Max: 1}}}, aspis.Scope{Paths: []string{"**/*.md"}})
+	rep := run(t, rule, map[string]string{"post.md": "A seam. Seamless, seams, and seamed do not count.\n"}, "")
+	if len(rep.Findings) != 0 {
+		t.Fatalf("expected substrings not to count, got %+v", rep.Findings)
+	}
+	rep = run(t, rule, map[string]string{"post.md": "A seam. Another Seam.\n"}, "")
+	if len(rep.Findings) != 1 {
+		t.Fatalf("expected two whole-word uses to exceed the limit, got %+v", rep.Findings)
+	}
+}
