@@ -47,6 +47,8 @@ clean:
 # Sidecars beside the binary (bin/aspis.sha256, .asc, .att.json, .att.json.asc) and the rule set
 # are installed when present; see README.md, "Verification". The config is installed only when
 # absent, so an operator's policy survives a reinstall. The hook is installed separately.
+# Sidecars left by a previous install are removed first: a replaced artifact never keeps the
+# checksum or signature of the one it replaced.
 #
 # Install never builds. The operator builds as themselves (make build) and root only copies: a
 # proctor compiled by the account that must be unable to rewrite it has the boundary backwards.
@@ -61,6 +63,7 @@ install:
 	install -m 0644 $(RULES) $(ETC)/rules.yaml
 	test -f $(ETC)/config.yaml || install -m 0644 etc/config.yaml $(ETC)/config.yaml
 	for s in $(SIDECARS); do \
+		rm -f $(PREFIX)/bin/aspis$$s $(ETC)/rules.yaml$$s; \
 		test -f $(BIN)/aspis$$s && install -m 0644 $(BIN)/aspis$$s $(PREFIX)/bin/aspis$$s; \
 		test -f $(RULES)$$s && install -m 0644 $(RULES)$$s $(ETC)/rules.yaml$$s; \
 		true; \
