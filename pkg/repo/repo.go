@@ -106,11 +106,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	if err != nil {
 		return c, err
 	}
-	c.Files, err = stagedFiles(ctx, c.Root, "ACMR")
-	if err != nil {
-		return c, err
-	}
-	c.Deleted, err = stagedFiles(ctx, c.Root, "D")
+	c.Files, c.Deleted, err = stagedPaths(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}
@@ -204,22 +200,6 @@ func topLevel(ctx context.Context, root string) (top string, err error) {
 	}
 	top = strings.TrimSpace(string(out))
 	return top, err
-}
-
-func stagedFiles(ctx context.Context, root string, filter string) (files []string, err error) {
-	var out []byte
-	out, err = git(ctx, root, "diff", "--cached", "--name-only", "--diff-filter="+filter, "-z")
-	if err != nil {
-		err = fmt.Errorf("failed to list staged files: %w", err)
-		return files, err
-	}
-	for _, f := range bytes.Split(out, []byte{0}) {
-		if len(f) == 0 {
-			continue
-		}
-		files = append(files, string(f))
-	}
-	return files, err
 }
 
 // indexTree hashes the index as a tree object. The same staged content always hashes the
@@ -508,4 +488,69 @@ func CleanMessage(raw string) (clean string) {
 func (c *Change) Paths() (paths []string) {
 	paths = append(append(paths, c.Files...), c.Deleted...)
 	return paths
+}
+
+// ErrUnjudgeableState is returned, wrapped, when the index holds a path in a state no rule knows
+// how to judge, such as an unresolved merge. The enumeration fails closed: a state this code
+// does not name is refused, not passed.
+var ErrUnjudgeableState = errors.New("the index holds a path in a state the gate cannot judge")
+
+// stagedPaths lists every path the index changes against HEAD, by state. Rename detection is
+// off, so a renamed file is an addition and a deletion and the old path is seen; a type change,
+// such as a file replaced by a symbolic link, is content to be read like any other. Any state not
+// named here refuses the change.
+func stagedPaths(ctx context.Context, root string) (files []string, deleted []string, err error) {
+	var out []byte
+	out, err = git(ctx, root, "diff", "--cached", "--name-status", "--no-renames", "-z")
+	if err != nil {
+		err = fmt.Errorf("failed to list staged paths: %w", err)
+		return files, deleted, err
+	}
+	fields := bytes.Split(out, []byte{0})
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, path := string(fields[i]), string(fields[i+1])
+		switch status {
+		case "A", "M", "T":
+			files = append(files, path)
+		case "D":
+			deleted = append(deleted, path)
+		default:
+			err = fmt.Errorf("%w: %s is in state %q", ErrUnjudgeableState, path, status)
+			return files, deleted, err
+		}
+	}
+	return files, deleted, err
+}
+
+// WorkTreeDrift lists the paths where the work tree disagrees with the index: tracked files
+// with unstaged modifications, and untracked files that are not ignored. The oracle runs in the
+// work tree, and the commit lands the index, so any such path means the oracle would judge code
+// that is not what lands. Materialising the index into a temporary work tree would remove the
+// dependency instead of refusing it; it would also hide every ignored build input a repository
+// relies on, so the refusal is the honest form for now.
+func WorkTreeDrift(ctx context.Context, root string) (paths []string, err error) {
+	var out []byte
+	out, err = git(ctx, root, "diff", "--name-only", "-z")
+	if err != nil {
+		err = fmt.Errorf("failed to compare the work tree with the index: %w", err)
+		return paths, err
+	}
+	paths = append(paths, splitNul(out)...)
+	out, err = git(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		err = fmt.Errorf("failed to list untracked files: %w", err)
+		return paths, err
+	}
+	paths = append(paths, splitNul(out)...)
+	return paths, err
+}
+
+func splitNul(out []byte) (parts []string) {
+	for _, p := range bytes.Split(out, []byte{0}) {
+		if len(p) == 0 {
+			continue
+		}
+		parts = append(parts, string(p))
+	}
+	return parts
 }

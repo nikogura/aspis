@@ -34,6 +34,9 @@ expect 2 'go run github.com/nikogura/aspis commit -F msg.txt'
 expect 2 '\git commit -m x'
 expect 2 "'git' commit -m x"
 expect 2 '"git" commit -m x'
+expect 2 '/usr/bin/git commit -m x'
+expect 2 '/usr/bin/git push'
+expect 2 '/opt/homebrew/bin/git -C repo commit -m x'
 expect 2 'git --git-dir=.git commit -m x'
 expect 2 'git --work-tree=/tmp/x --git-dir=/tmp/x/.git commit -m x'
 expect 2 'git -c commit.gpgsign=false commit -m x'
@@ -44,12 +47,16 @@ expect 2 'X=1 git push --force'
 expect 2 'sh -c "bin/aspis commit -F msg.txt"'
 expect 2 'sh -c "aspis commit -F msg.txt"'
 
+# Over-blocking the hook accepts: a quoted argument that spells the command out is refused too.
+expect 2 'git log --grep="git push"'
+
 # Allowed.
 expect 0 '/usr/local/bin/aspis commit -F msg.txt'
 expect 0 '/usr/local/bin/aspis check --message msg.txt && /usr/local/bin/aspis commit -F msg.txt'
 expect 0 'sh -c "/usr/local/bin/aspis commit -F msg.txt"'
 expect 0 'git status'
 expect 0 'git log --grep=commit'
+expect 0 'git log --grep="landed the change"'
 expect 0 'git config push.default'
 expect 0 'git config --get commit.gpgsign'
 expect 0 'bin/aspis check'

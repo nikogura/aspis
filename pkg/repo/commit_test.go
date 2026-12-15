@@ -263,3 +263,23 @@ func TestCommitOfOnlyDeletions(t *testing.T) {
 		t.Fatalf("expected a deletion-only change to be committable, got %v", err)
 	}
 }
+
+// TestCommitSignoffFollowsGitTrailerRules: a closing prose line shaped like "Note: ..." is not a
+// trailer block, so the sign-off starts its own paragraph, as git decides.
+func TestCommitSignoffFollowsGitTrailerRules(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, MessageFile(t, "feat: add a\n\nBody.\nNote: rollback plan in the runbook\n"))
+	_, err := c.Commit(context.Background(), CommitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := git(context.Background(), root, "log", "-1", "--format=%B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "runbook\n\nSigned-off-by: Aspis Test") {
+		t.Fatalf("expected a blank line before the sign-off, got %q", body)
+	}
+}

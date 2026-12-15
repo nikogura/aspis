@@ -306,6 +306,19 @@ func firstLowercasePrincipalWord(heading string) (offender string) {
 type repoChecks struct{}
 
 func (repoChecks) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (findings []Finding, err error) {
+	var dirty []string
+	dirty, err = repo.WorkTreeDrift(ctx, chg.Root)
+	if err != nil {
+		return findings, err
+	}
+	if len(dirty) > 0 {
+		findings = append(findings, Finding{
+			Path:         dirty[0],
+			Message:      fmt.Sprintf("the work tree differs from the index in %d path(s), so the oracle would judge code that is not what lands; stage or stash: %s", len(dirty), strings.Join(dirty, ", ")),
+			Reproduction: "git status --porcelain",
+		})
+		return findings, err
+	}
 	commands := chg.Checks
 	source := repo.ConfigFile
 	if len(commands) == 0 && chg.HasFile("Makefile") {

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -359,5 +361,57 @@ func TestExceptionWithUnreadableExpiryIsRefused(t *testing.T) {
 	_, err := Load(context.Background(), root, "")
 	if err == nil || !strings.Contains(err.Error(), "unreadable expiry") {
 		t.Fatalf("expected the malformed expiry to be refused, got %v", err)
+	}
+}
+
+// TestLoadSeesRenamesAndTypeChanges: a rename is an addition and a deletion, so the old path is
+// seen by path rules; a file replaced by a symbolic link is content to be read.
+func TestLoadSeesRenamesAndTypeChanges(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"rules/base.yaml": "version: 1\n", "config.go": "package x\n"})
+	withCommit(t, root)
+	ctx := context.Background()
+	_, err := git(ctx, root, "mv", "rules/base.yaml", "docs-notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeFile(t, root, "config.go")
+	err = os.Symlink("/outside/evil.go", filepath.Join(root, "config.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = git(ctx, root, "add", "config.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := MustLoad(t, root, "")
+	if len(c.Deleted) != 1 || c.Deleted[0] != "rules/base.yaml" {
+		t.Fatalf("expected the renamed-away rule file among deletions, got %v", c.Deleted)
+	}
+	files := strings.Join(c.Files, ",")
+	if !strings.Contains(files, "docs-notes.txt") || !strings.Contains(files, "config.go") {
+		t.Fatalf("expected the new name and the type change among files, got %v", c.Files)
+	}
+	data, err := c.Read(ctx, "config.go")
+	if err != nil || string(data) != "/outside/evil.go" {
+		t.Fatalf("expected the link target as content, got %q %v", data, err)
+	}
+}
+
+func TestWorkTreeDrift(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	ctx := context.Background()
+	paths, err := WorkTreeDrift(ctx, root)
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("expected a clean tree, got %v %v", paths, err)
+	}
+	WriteUnstaged(t, root, "a.txt", "innocent copy restored after staging\n")
+	WriteUnstaged(t, root, "scratch.go", "package scratch\n")
+	paths, err = WorkTreeDrift(ctx, root)
+	if err != nil || len(paths) != 2 {
+		t.Fatalf("expected the modified and the untracked path, got %v %v", paths, err)
 	}
 }

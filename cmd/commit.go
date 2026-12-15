@@ -143,12 +143,21 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 		err = fmt.Errorf("%w: cannot locate the running binary: %w", repo.ErrUntrustedProctor, err)
 		return rules, cfg, err
 	}
+	uid := os.Getuid()
+	// The configuration is tested before it is read: nothing in it is believed until the file
+	// itself passes, and it is optional, so only a present file is tested.
+	_, statErr := os.Stat(installedConfig)
+	if statErr == nil {
+		err = repo.TrustedFile(installedConfig, uid)
+		if err != nil {
+			return rules, cfg, err
+		}
+	}
 	cfg, err = verify.LoadConfig(installedConfig)
 	if err != nil {
 		return rules, cfg, err
 	}
 	policy := cfg.Verify
-	uid := os.Getuid()
 	err = repo.TrustedFile(cfg.Tools.Git, uid)
 	if err != nil {
 		return rules, cfg, err
@@ -169,21 +178,9 @@ func establishTrust(ctx context.Context, out io.Writer) (rules []byte, cfg verif
 	if cfg.Commit.RequireSigning {
 		must = append(must, cfg.Tools.GPG)
 	}
-	for _, path := range must {
-		err = repo.TrustedPath(path, root, uid)
-		if err != nil {
-			return rules, cfg, err
-		}
-	}
-	for _, path := range []string{installedConfig, policy.Truststore} {
-		_, statErr := os.Stat(path)
-		if statErr != nil {
-			continue
-		}
-		err = repo.TrustedPath(path, root, uid)
-		if err != nil {
-			return rules, cfg, err
-		}
+	err = trustAll(must, []string{installedConfig, policy.Truststore}, root, uid)
+	if err != nil {
+		return rules, cfg, err
 	}
 	var rep verify.Report
 	rep, err = verify.Verify(exe, policy)
@@ -269,6 +266,27 @@ func trustRuleFiles(set aspis.RuleSet, chg repo.Change) (err error) {
 		err = repo.TrustedPath(rule.Check.PatternsFrom, chg.Root, uid)
 		if err != nil {
 			err = fmt.Errorf("rule %s reads %s: %w", rule.ID, rule.Check.PatternsFrom, err)
+			return err
+		}
+	}
+	return err
+}
+
+// trustAll holds every required path, and every optional path that exists, to the trust test.
+func trustAll(required []string, optional []string, root string, uid int) (err error) {
+	for _, path := range required {
+		err = repo.TrustedPath(path, root, uid)
+		if err != nil {
+			return err
+		}
+	}
+	for _, path := range optional {
+		_, presentErr := os.Stat(path)
+		if presentErr != nil {
+			continue
+		}
+		err = repo.TrustedPath(path, root, uid)
+		if err != nil {
 			return err
 		}
 	}

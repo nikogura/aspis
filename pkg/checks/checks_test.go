@@ -427,3 +427,22 @@ func TestTermFrequencyCountsWholeWords(t *testing.T) {
 		t.Fatalf("expected two whole-word uses to exceed the limit, got %+v", rep.Findings)
 	}
 }
+
+// TestRepoChecksRefuseAWorkTreeThatDiffersFromTheIndex: the oracle runs in the work tree and
+// the commit lands the index, so they must agree before the oracle's verdict means anything.
+func TestRepoChecksRefuseAWorkTreeThatDiffersFromTheIndex(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("O", aspis.Check{Type: "repo-checks"}, aspis.Scope{})
+	root := repo.StageFiles(t, map[string]string{"x.go": "package x // staged, malicious\n"})
+	repo.CommitConfig(t, root, repo.ConfigFile, "checks:\n  - name: ok\n    run: \"true\"\n")
+	repo.WriteUnstaged(t, root, "x.go", "package x // innocent copy the tests would see\n")
+	chg := repo.MustLoad(t, root, "")
+	rep, err := DefaultRegistry().Run(context.Background(), aspis.RuleSet{Version: 1, Rules: []aspis.Rule{rule}}, &chg, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || !strings.Contains(rep.Findings[0].Message, "differs from the index") {
+		t.Fatalf("expected the drift to be refused before the oracle ran, got %+v", rep.Findings)
+	}
+}

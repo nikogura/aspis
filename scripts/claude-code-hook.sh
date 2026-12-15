@@ -6,13 +6,18 @@
 # and never without a sign-off.
 #
 # This hook is a tripwire, not the wall. It reads the command text and refuses the forms an agent would
-# type, including the obvious disguises: quoted or backslashed "git", global flags between git and the
-# subcommand, a shell -c wrapper, a binary built in a writable tree, the proctor run from source. A text
-# match cannot close every encoding of a shell command; the wall is the commit path itself, which runs
-# only from the installed, ownership-tested binary, and the signing key, which only the human can unlock.
+# type, including the obvious disguises: quoted or backslashed "git", git by absolute path, global flags
+# between git and the subcommand, a shell -c wrapper, a binary built in a writable tree, the proctor run
+# from source. A text match cannot close every encoding of a shell command; the wall is the commit path
+# itself, which runs only from the installed, ownership-tested binary, and the signing key, which only
+# the human can unlock.
+#
+# It errs toward blocking. A quoted argument that merely contains the forbidden words, such as a search
+# for them in the log, is refused too; that cost is accepted, and the search still works with a pattern
+# that does not spell the command out.
 #
 # Blocked:
-#   git commit, git push             (any quoting of git; any global flags; inside sh -c or similar)
+#   git commit, git push             (any quoting or path for git; any global flags; inside sh -c)
 #   <anything>/aspis commit           (a binary built in a tree the agent can write)
 #   aspis commit                      (resolved through PATH, which the agent can shape)
 #   go run ... commit                 (the proctor run from source)
@@ -34,10 +39,11 @@ block() {
   exit 2
 }
 
-# The word git, however quoted or escaped, followed by any run of global flags, then commit or push.
+# The word git, however quoted, escaped, or pathed, followed by any run of global flags, then commit or push.
 git_word='[\\"'"'"']*git[\\"'"'"']*'
+path_prefix='([^[:space:];&|(="'"'"']*/)?'
 global_flag='(-[[:alnum:]]|--?[[:alnum:]][[:alnum:]=./_-]*)([[:space:]]+[^[:space:];&|]+)?'
-git_pattern="(^|[[:space:];&|(=\"'])${git_word}([[:space:]]+${global_flag})*[[:space:]]+(commit|push)([[:space:]]|\$|;|&|\"|')"
+git_pattern="(^|[[:space:];&|(=\"'])${path_prefix}${git_word}([[:space:]]+${global_flag})*[[:space:]]+(commit|push)([[:space:]]|\$|;|&|\"|')"
 if printf '%s' "$cmd" | grep -qiE "$git_pattern"; then
   block "'git commit' and 'git push' are human-only. Prepare the change and hand it off, or commit through /usr/local/bin/aspis commit."
 fi

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 )
 
@@ -37,9 +36,6 @@ type CommitOptions struct {
 	// changes as before. Empty leaves the program to git's configuration.
 	GPG string
 }
-
-// trailerLine matches one "Key: value" line of a git trailer block.
-var trailerLine = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*: .+$`)
 
 // Commit records the judged tree as a commit on HEAD, under the operator's git identity, with
 // a sign-off trailer, using the judged message bytes. It is built from plumbing: the tree
@@ -130,40 +126,6 @@ func (c *Change) record(ctx context.Context, message string, parent string, opts
 	}
 	err = c.verifyLanded(ctx, hash, message)
 	return hash, err
-}
-
-// signedOff returns the judged message with the committer's Signed-off-by trailer, added the
-// way git's own --signoff adds it: onto an existing trailer block when the message ends in
-// one, as a new block otherwise, and not at all when it is already the last trailer.
-func (c *Change) signedOff(ctx context.Context) (message string, err error) {
-	var ident string
-	ident, err = committerIdent(ctx, c.Root)
-	if err != nil {
-		return message, err
-	}
-	trailer := "Signed-off-by: " + ident
-	message = strings.TrimRight(c.Message, "\n") + "\n"
-	paragraphs := strings.Split(strings.TrimRight(message, "\n"), "\n\n")
-	last := strings.Split(paragraphs[len(paragraphs)-1], "\n")
-	if strings.TrimSpace(last[len(last)-1]) == trailer {
-		return message, err
-	}
-	if !isTrailerBlock(last) || len(paragraphs) == 1 {
-		message += "\n"
-	}
-	message += trailer + "\n"
-	return message, err
-}
-
-// isTrailerBlock reports whether every line is a "Key: value" trailer.
-func isTrailerBlock(lines []string) (block bool) {
-	for _, l := range lines {
-		if !trailerLine.MatchString(strings.TrimSpace(l)) {
-			return block
-		}
-	}
-	block = len(lines) > 0
-	return block
 }
 
 // signingArgs are the -c overrides that make the signing decision binding in both directions.
@@ -259,4 +221,23 @@ func committerIdent(ctx context.Context, root string) (ident string, err error) 
 	}
 	ident = raw[:end+1]
 	return ident, err
+}
+
+// signedOff returns the judged message with the committer's Signed-off-by trailer, placed by
+// git itself through interpret-trailers, so where a trailer block begins and whether one
+// already exists follow git's own rules rather than a copy of them.
+func (c *Change) signedOff(ctx context.Context) (message string, err error) {
+	var ident string
+	ident, err = committerIdent(ctx, c.Root)
+	if err != nil {
+		return message, err
+	}
+	var out []byte
+	out, err = gitInput(ctx, c.Root, []byte(c.Message), "interpret-trailers", "--if-exists", "addIfDifferent", "--trailer", "Signed-off-by: "+ident)
+	if err != nil {
+		err = fmt.Errorf("failed to add the sign-off: %w", err)
+		return message, err
+	}
+	message = string(out)
+	return message, err
 }
