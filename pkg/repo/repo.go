@@ -266,3 +266,10 @@ func detectEcosystems(root string) (eco map[string]bool) {
 	}
 	return eco
 }
+
+// Git runs a git command in dir and returns its standard output. Checks that need the
+// repository's history, rather than its index, go through it.
+func Git(ctx context.Context, dir string, args ...string) (out []byte, err error) {
+	out, err = git(ctx, dir, args...)
+	return out, err
+}

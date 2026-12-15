@@ -264,3 +264,99 @@ func TestSetExcludeAppliesToEveryRule(t *testing.T) {
 		t.Fatalf("expected the vendored file to be excluded and pkg/y.go flagged, got %+v", rep.Findings)
 	}
 }
+
+func TestTreeRequires(t *testing.T) {
+	t.Parallel()
+
+	rule := mechanical("CI", aspis.Check{
+		Type:     "tree-requires",
+		Paths:    []string{".github/workflows/*.yml", ".github/workflows/*.yaml"},
+		Patterns: []string{`make lint`, `make test`},
+	}, aspis.Scope{})
+
+	absent := run(t, rule, map[string]string{"Makefile": "lint:\n\t@true\n"}, "")
+	if len(absent.Findings) != 1 || !strings.Contains(absent.Findings[0].Message, "no file") {
+		t.Fatalf("expected a finding when no workflow exists, got %+v", absent.Findings)
+	}
+	partial := run(t, rule, map[string]string{".github/workflows/ci.yml": "steps:\n  - run: make lint\n"}, "")
+	if len(partial.Findings) != 1 || !strings.Contains(partial.Findings[0].Message, `"make test"`) {
+		t.Fatalf("expected the missing pattern to be the finding, got %+v", partial.Findings)
+	}
+	split := run(t, rule, map[string]string{
+		".github/workflows/lint.yml":  "steps:\n  - run: make lint\n",
+		".github/workflows/test.yaml": "steps:\n  - run: make test\n",
+	}, "")
+	if len(split.Findings) != 0 {
+		t.Fatalf("expected patterns satisfied across files to pass, got %+v", split.Findings)
+	}
+}
+
+// withUpstream gives a test repository a committed history and an upstream so merge-base has
+// something to resolve.
+func withUpstream(t *testing.T, root string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"commit", "-q", "-m", "base"},
+		{"branch", "-M", "main"},
+		{"remote", "add", "origin", root},
+		{"fetch", "-q", "origin"},
+		{"branch", "-q", "--set-upstream-to=origin/main"},
+	} {
+		_, err := repo.Git(ctx, root, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+}
+
+func TestCIStatus(t *testing.T) {
+	rule := mechanical("CI", aspis.Check{Type: "ci-status"}, aspis.Scope{})
+	cases := []struct {
+		name    string
+		out     string
+		fail    error
+		note    string
+		finding string
+	}{
+		{"green is a note", `[{"name":"CI","status":"completed","conclusion":"success"}]`, nil, "CI is success", ""},
+		{"red is a note, not a finding", `[{"name":"CI","status":"completed","conclusion":"failure"}]`, nil, "CI is failure", ""},
+		{"in progress is a note", `[{"name":"CI","status":"in_progress","conclusion":""}]`, nil, "CI is in_progress", ""},
+		{"no runs is a note", `[]`, nil, "no run recorded", ""},
+		{"unreadable is a finding", ``, errors.New("gh: not logged in"), "", "cannot be read"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := ghRunner
+			ghRunner = func(_ context.Context, _ string, _ ...string) (out []byte, err error) {
+				out = []byte(tc.out)
+				err = tc.fail
+				return out, err
+			}
+			t.Cleanup(func() { ghRunner = previous })
+			root := repo.StageFiles(t, map[string]string{"a.txt": "a\n"})
+			withUpstream(t, root)
+			repo.WriteUnstaged(t, root, "b.txt", "b\n")
+			chg := repo.MustLoad(t, root, "")
+			rep, err := DefaultRegistry().Run(context.Background(), aspis.RuleSet{Version: 1, Rules: []aspis.Rule{rule}}, &chg, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.note != "" && (len(rep.Findings) != 0 || len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0].Message, tc.note)) {
+				t.Fatalf("expected one note containing %q and no finding, got notes %+v findings %+v", tc.note, rep.Notes, rep.Findings)
+			}
+			if tc.finding != "" && (len(rep.Findings) != 1 || !strings.Contains(rep.Findings[0].Message, tc.finding)) {
+				t.Fatalf("expected a finding containing %q, got %+v", tc.finding, rep.Findings)
+			}
+		})
+	}
+
+	t.Run("no upstream is a finding", func(t *testing.T) {
+		root := repo.StageFiles(t, map[string]string{"a.txt": "a\n"})
+		chg := repo.MustLoad(t, root, "")
+		rep, err := DefaultRegistry().Run(context.Background(), aspis.RuleSet{Version: 1, Rules: []aspis.Rule{rule}}, &chg, time.Now())
+		if err != nil || len(rep.Findings) != 1 || !strings.Contains(rep.Findings[0].Message, "no upstream") {
+			t.Fatalf("expected a no-upstream finding, got %+v %v", rep.Findings, err)
+		}
+	})
+}

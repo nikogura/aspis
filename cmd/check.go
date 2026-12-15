@@ -95,6 +95,9 @@ func report(out io.Writer, v verdict, format string) (err error) {
 	for _, f := range v.report.Findings {
 		fmt.Fprintln(out, f.String())
 	}
+	for _, f := range v.report.Notes {
+		fmt.Fprintln(out, "note: "+f.String())
+	}
 	if checkVerbose {
 		for _, f := range v.report.Waived {
 			fmt.Fprintln(out, "waived: "+f.String())
@@ -124,14 +127,18 @@ type jsonReport struct {
 	Pass     bool             `json:"pass"`
 	Files    int              `json:"files"`
 	Findings []checks.Finding `json:"findings"`
+	Notes    []checks.Finding `json:"notes"`
 	Waived   []checks.Finding `json:"waived"`
 	Skipped  []string         `json:"skipped"`
 }
 
 func writeJSON(out io.Writer, rep checks.Report, files int) (err error) {
-	doc := jsonReport{Pass: len(rep.Findings) == 0, Files: files, Findings: rep.Findings, Waived: rep.Waived, Skipped: rep.Skipped}
+	doc := jsonReport{Pass: len(rep.Findings) == 0, Files: files, Findings: rep.Findings, Notes: rep.Notes, Waived: rep.Waived, Skipped: rep.Skipped}
 	if doc.Findings == nil {
 		doc.Findings = []checks.Finding{}
+	}
+	if doc.Notes == nil {
+		doc.Notes = []checks.Finding{}
 	}
 	if doc.Waived == nil {
 		doc.Waived = []checks.Finding{}

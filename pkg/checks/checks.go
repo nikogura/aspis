@@ -25,6 +25,9 @@ type Finding struct {
 	Line         int    `json:"line,omitempty"`
 	Message      string `json:"message"`
 	Reproduction string `json:"reproduction"`
+	// Note marks a read that is reported but does not block: a fact the author and the reader
+	// need, with the command that produced it, that is not by itself a defect.
+	Note bool `json:"note,omitempty"`
 }
 
 // String renders a finding in the one shape the gate accepts.
@@ -48,6 +51,7 @@ type Checker interface {
 // Report is the outcome of running a rule set against a change.
 type Report struct {
 	Findings []Finding
+	Notes    []Finding
 	Waived   []Finding
 	Skipped  []string
 }
@@ -71,6 +75,8 @@ func DefaultRegistry() (reg Registry) {
 		"paired-change":                pairedChange{},
 		"term-frequency":               termFrequency{},
 		"markdown-headings-title-case": markdownHeadings{},
+		"tree-requires":                treeRequires{},
+		"ci-status":                    ciStatus{},
 		"delegated":                    noop{},
 		"scope-only":                   noop{},
 	}
@@ -105,6 +111,10 @@ func (reg Registry) Run(ctx context.Context, set aspis.RuleSet, chg *repo.Change
 		for _, f := range found {
 			f.Rule = rule.ID
 			f.Title = rule.Title
+			if f.Note {
+				rep.Notes = append(rep.Notes, f)
+				continue
+			}
 			exempt, reason := chg.Exempt(rule.ID, f.Path, now)
 			if exempt {
 				f.Message = f.Message + " [waived: " + reason + "]"
