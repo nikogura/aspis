@@ -282,6 +282,36 @@ rules:
     check:
       type: markdown-headings-title-case
 
+  - id: CONV-CI-001
+    title: CI Runs the Oracle
+    tier: convention
+    kind: mechanical
+    scope:
+      requires: [Makefile]
+    rationale: >
+      A repository with an oracle has a workflow that runs it on every push. A check that runs
+      only when someone remembers to type it is a comment that claims to be enforced.
+    source: /etc/claude-code/CLAUDE.md
+    check:
+      type: tree-requires
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+      patterns: ["make lint", "make test"]
+
+  - id: CONV-CI-002
+    title: CI Results Are Read
+    tier: convention
+    kind: mechanical
+    scope:
+      requires: [.github/workflows]
+    rationale: >
+      The CI result for the commit a change builds on is read live from the forge and reported
+      with every commit, never remembered. Red is a fact, not a refusal; the change in hand may
+      be the fix. What is refused is a state that cannot be read: no upstream, or no way to ask.
+      Needs an authenticated gh; a repository that cannot ask records an exception and says so.
+    source: aspis design
+    check:
+      type: ci-status
+
   # ---------------------------------------------------------------- taste
 
   - id: TASTE-001

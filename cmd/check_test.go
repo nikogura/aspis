@@ -35,9 +35,9 @@ func TestCheckRefusesAndPasses(t *testing.T) {
 	refused := repo.StageFiles(t, map[string]string{
 		"go.mod":   "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go": "package a\n",
-		"Makefile": "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, refused)
+	declareOracle(t, refused)
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&out)
@@ -56,9 +56,9 @@ func TestCheckRefusesAndPasses(t *testing.T) {
 		"go.mod":        "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go":      "// Copyright 2026 Example. Licensed under the Apache License, Version 2.0.\npackage a\n",
 		"pkg/a_test.go": "// Copyright 2026 Example. Licensed under the Apache License, Version 2.0.\npackage a\n",
-		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, passing)
+	declareOracle(t, passing)
 	out.Reset()
 	rootCmd.SetArgs([]string{"check", "--rules", rules, "--verbose", "--message", repo.MessageFile(t, "feat: add a\n\nSigned-off-by: A B <a@b.c>\n")})
 	err = rootCmd.Execute()
@@ -91,9 +91,9 @@ func TestCheckSecretsRule(t *testing.T) {
 	fixture := "AKIA" + strings.Repeat("0", 16)
 	root := repo.StageFiles(t, map[string]string{
 		"config.txt": "key = " + fixture + "\n",
-		"Makefile":   "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
+	declareOracle(t, root)
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&out)
@@ -114,4 +114,11 @@ func resetCommandState() {
 	checkVerbose = false
 	checkFormat = "text"
 	commitMessageFile = ""
+}
+
+// declareOracle gives a test repository a trivial, passing oracle through an unstaged
+// .aspis.yaml, so INV-001 has something to run and INV-009 never sees it staged.
+func declareOracle(t *testing.T, root string) {
+	t.Helper()
+	repo.WriteUnstaged(t, root, ".aspis.yaml", "checks:\n  - name: ok\n    run: \"true\"\n")
 }

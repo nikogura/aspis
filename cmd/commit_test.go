@@ -47,9 +47,9 @@ func TestCommitRefusesAndLeavesNothingBehind(t *testing.T) {
 	root := repo.StageFiles(t, map[string]string{
 		"go.mod":   "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go": "package a\n",
-		"Makefile": "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
+	declareOracle(t, root)
 	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat: add a\n"))
 	if !errors.Is(err, ErrFindings) {
 		t.Fatalf("expected the commit to be refused, got %v\n%s", err, out)
@@ -68,9 +68,9 @@ func TestCommitRecordsGreenChangeWithSignoff(t *testing.T) {
 		"go.mod":        "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go":      apacheHeader + "package a\n",
 		"pkg/a_test.go": apacheHeader + "package a\n",
-		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
+	declareOracle(t, root)
 	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v\n%s", err, out)
@@ -91,6 +91,7 @@ func TestCommitRequiresMessageAndStagedFiles(t *testing.T) {
 	trustProctor(t)
 	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
 	inDir(t, root)
+	declareOracle(t, root)
 	commitMessageFile = ""
 	_, err := runCommitCommand(t)
 	if !errors.Is(err, ErrNoMessage) {
@@ -132,6 +133,7 @@ func TestCommitRefusesUntrustedProctor(t *testing.T) {
 	t.Cleanup(func() { installedRules = previousRules })
 	root := repo.StageFiles(t, map[string]string{"README.md": "# Title\n"})
 	inDir(t, root)
+	declareOracle(t, root)
 	_, err := runCommitCommand(t, "-F", repo.MessageFile(t, "docs: add a readme\n"))
 	if !errors.Is(err, repo.ErrUntrustedProctor) {
 		t.Fatalf("expected the test binary to be refused as a proctor, got %v", err)
@@ -147,9 +149,9 @@ func TestCommitNamesWhatIsSigned(t *testing.T) {
 		"go.mod":        "module example.com/x\n\ngo 1.27\n",
 		"pkg/a.go":      apacheHeader + "package a\n",
 		"pkg/a_test.go": apacheHeader + "package a\n",
-		"Makefile":      "lint:\n\t@true\ntest:\n\t@true\n",
 	})
 	inDir(t, root)
+	declareOracle(t, root)
 	out, err := runCommitCommand(t, "-F", repo.MessageFile(t, "feat(a): add the a package\n\nBody.\n"))
 	if err != nil {
 		t.Fatalf("expected the commit to land, got %v\n%s", err, out)
