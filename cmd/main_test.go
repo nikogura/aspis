@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nikogura/aspis/pkg/repo"
 )
 
 // TestMain keeps the command tests off the host: the installed system configuration is pointed
@@ -22,6 +24,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	installedConfig = filepath.Join(dir, "no-system-config.yaml")
+	// The standing configuration is likewise kept off the host: an empty home.
+	repo.SetUserHome(filepath.Join(dir, "home"))
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

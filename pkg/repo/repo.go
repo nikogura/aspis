@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -141,11 +142,24 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 		}
 		c.Message = CleanMessage(string(msg))
 	}
+	err = c.configure(ctx)
+	return c, err
+}
+
+// configure reads the gate's configuration and waivers from both scopes, the repository's from
+// HEAD and the human's from their home, and lays the repository's over the standing one.
+func (c *Change) configure(ctx context.Context) (err error) {
 	var cfg Config
 	cfg, err = loadConfig(ctx, c.Root)
 	if err != nil {
-		return c, err
+		return err
 	}
+	var home Config
+	home, err = loadUserConfig()
+	if err != nil {
+		return err
+	}
+	cfg = cfg.merge(home)
 	c.Checks = cfg.Checks
 	c.Enabled = make(map[string]bool, len(cfg.Enabled))
 	for _, e := range cfg.Enabled {
@@ -157,9 +171,43 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	}
 	c.Exceptions, err = loadExceptions(ctx, c.Root)
 	if err != nil {
-		return c, err
+		return err
 	}
-	return c, err
+	var standing []Exception
+	standing, err = loadUserExceptions()
+	if err != nil {
+		return err
+	}
+	c.Exceptions = append(c.Exceptions, standing...)
+	return err
+}
+
+// merge lays the repository's configuration over the user's standing one. Enabled gates and
+// ecosystems are the union: either scope may ask for more scrutiny. The oracle is the
+// repository's when it names one, since a user's make lint means nothing in a site built with
+// npm, and the user's when the repository names none.
+func (c Config) merge(user Config) (merged Config) {
+	merged = c
+	merged.Enabled = union(user.Enabled, c.Enabled)
+	merged.Ecosystems = union(user.Ecosystems, c.Ecosystems)
+	if len(merged.Checks) == 0 {
+		merged.Checks = user.Checks
+	}
+	return merged
+}
+
+func union(first []string, second []string) (all []string) {
+	seen := make(map[string]bool, len(first)+len(second))
+	for _, list := range [][]string{first, second} {
+		for _, s := range list {
+			if seen[s] {
+				continue
+			}
+			seen[s] = true
+			all = append(all, s)
+		}
+	}
+	return all
 }
 
 // Read returns the staged content of path, as it will be committed.
@@ -394,26 +442,115 @@ func loadExceptions(ctx context.Context, root string) (list []Exception, err err
 	if err != nil || !present {
 		return list, err
 	}
+	list, err = parseExceptions(ExceptionsFile, data)
+	return list, err
+}
+
+// parseExceptions decodes a waivers file strictly and refuses any waiver without a rule and a
+// reason, or with an expiry that cannot be read, since a waiver that cannot expire is refused.
+func parseExceptions(name string, data []byte) (list []Exception, err error) {
 	var file Exceptions
 	err = decodeStrict(data, &file)
 	if err != nil {
-		err = fmt.Errorf("failed to decode %s: %w", ExceptionsFile, err)
+		err = fmt.Errorf("failed to decode %s: %w", name, err)
 		return list, err
 	}
 	for i, e := range file.Exceptions {
 		if e.Rule == "" || e.Reason == "" {
-			err = fmt.Errorf("%s: exception %d needs a rule and a reason", ExceptionsFile, i)
+			err = fmt.Errorf("%s: exception %d needs a rule and a reason", name, i)
 			return list, err
 		}
 		if e.Expires != "" {
 			_, parseErr := time.Parse("2006-01-02", e.Expires)
 			if parseErr != nil {
-				err = fmt.Errorf("%s: exception %d for %s has an unreadable expiry %q; a waiver that cannot expire is refused", ExceptionsFile, i, e.Rule, e.Expires)
+				err = fmt.Errorf("%s: exception %d for %s has an unreadable expiry %q; a waiver that cannot expire is refused", name, i, e.Rule, e.Expires)
 				return list, err
 			}
 		}
 	}
 	list = file.Exceptions
+	return list, err
+}
+
+// UserConfigFile and UserExceptionsFile are the human's standing configuration, relative to
+// their home directory. They are read on every repository, beneath the repository's own. There
+// is no HEAD to read them from, so their trust rests on custody: the Claude Code hook refuses
+// the agent every write to them, and the home directory is the human's.
+const (
+	UserConfigFile     = ".aspis.yaml"
+	UserExceptionsFile = ".aspis/exceptions.yaml"
+)
+
+// userHome is the directory the standing configuration is read under. Empty means the invoking
+// user's home as the password database records it, never as HOME says, since the environment is
+// the author's. Package tests, and consumers' tests, point it at a fixture.
+//
+//nolint:gochecknoglobals // one process-wide path; a seam for tests only
+var userHome string
+
+// SetUserHome names the directory the standing configuration is read under, for tests.
+func SetUserHome(path string) {
+	userHome = path
+}
+
+func homeDir() (home string, err error) {
+	home = userHome
+	if home != "" {
+		return home, err
+	}
+	var u *user.User
+	u, err = user.Current()
+	if err != nil {
+		err = fmt.Errorf("failed to locate the home directory: %w", err)
+		return home, err
+	}
+	home = u.HomeDir
+	return home, err
+}
+
+// userFile reads one standing-configuration file. Absence is an answer, not an error.
+func userFile(name string) (data []byte, present bool, err error) {
+	var home string
+	home, err = homeDir()
+	if err != nil {
+		return data, present, err
+	}
+	data, err = os.ReadFile(filepath.Join(home, name)) //nolint:gosec // the home directory is the invoking user's by construction
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+		return data, present, err
+	}
+	if err != nil {
+		err = fmt.Errorf("failed to read ~/%s: %w", name, err)
+		return data, present, err
+	}
+	present = true
+	return data, present, err
+}
+
+func loadUserConfig() (cfg Config, err error) {
+	var data []byte
+	var present bool
+	data, present, err = userFile(UserConfigFile)
+	if err != nil || !present {
+		return cfg, err
+	}
+	err = decodeStrict(data, &cfg)
+	if err != nil {
+		err = fmt.Errorf("failed to decode ~/%s: %w", UserConfigFile, err)
+		return cfg, err
+	}
+	return cfg, err
+}
+
+func loadUserExceptions() (list []Exception, err error) {
+	var data []byte
+	var present bool
+	data, present, err = userFile(UserExceptionsFile)
+	if err != nil || !present {
+		return list, err
+	}
+	list, err = parseExceptions("~/"+UserExceptionsFile, data)
 	return list, err
 }
 

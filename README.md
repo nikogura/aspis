@@ -128,6 +128,15 @@ and is refused when it has neither: a check that is not run is a comment. Waiver
 `.aspis/exceptions.yaml`, each with a rule, an optional path glob, a reason, and an optional expiry. Waived
 findings are reported, never hidden.
 
+The human's standing configuration lives in `~/.aspis.yaml` and `~/.aspis/exceptions.yaml`, with the same
+shapes, and is read on every repository beneath the repository's own. Enabled gates and ecosystems are the
+union of the two scopes, since either may ask for more scrutiny; waivers are joined, each still expiring;
+and the oracle is the repository's when it names one, the standing one when it does not, because a user's
+`make lint` means nothing in a site built with npm. There is no HEAD to read the home scope from. Its trust
+rests on custody instead: the Claude Code hook refuses the agent every write to those files, and the home
+directory is the human's. Rule sets kept under `~/.aspis/rules/` are usable with `check --rules` and never
+by `commit`, which reads only the installed set.
+
 Fixtures that look like secrets, such as a test that proves the secrets rule fires, are generated at run time,
 not checked in. Keys are cheap. The secrets rule carries no inline allow marker, since the author of a change
 could put one beside a real key; the one channel for material that cannot be generated is the exceptions file,
