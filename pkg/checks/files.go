@@ -34,17 +34,9 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 		if err != nil {
 			return findings, err
 		}
-		// Binary content is not scanned, and the reader is told so: one NUL byte at the top of
-		// a file would otherwise take it out of every pattern rule without a word.
-		if isBinary(data) {
-			findings = append(findings, Finding{
-				Path:         path,
-				Message:      "binary content was not scanned for forbidden patterns",
-				Reproduction: fmt.Sprintf("head -c 8000 %q | tr -cd '\\000' | wc -c", path),
-				Note:         true,
-			})
-			continue
-		}
+		// Every selected file is scanned, whatever its bytes. A pattern rule that skipped content
+		// it judged binary would pass a secret behind one NUL byte, so there is no such judgement
+		// to make: a match in a real binary is a finding the human waives or the author removes.
 		var found []Finding
 		found, err = scanLines(path, data, rule.Check.AllowMarker, patterns)
 		if err != nil {
@@ -134,11 +126,6 @@ func patternsFromFile(path string) (patterns []string, err error) {
 		patterns = append(patterns, line)
 	}
 	return patterns, err
-}
-
-func isBinary(data []byte) (binary bool) {
-	binary = bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
-	return binary
 }
 
 // pathForbid reports any changed file under a forbidden path.

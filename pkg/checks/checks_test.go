@@ -487,18 +487,35 @@ func TestRepoChecksRefuseAWorkTreeThatDiffersFromTheIndex(t *testing.T) {
 	}
 }
 
-// TestRegexForbidNotesUnscannedBinaryContent: a NUL byte takes a file out of the pattern scan,
-// and the reader is told so with a note rather than left to assume it was scanned.
-func TestRegexForbidNotesUnscannedBinaryContent(t *testing.T) {
+// TestRegexForbidScansBinaryContent: a NUL byte does not take a file out of the pattern scan. A
+// secret behind a leading NUL, or inside bytes no text tool would call text, is still a finding.
+func TestRegexForbidScansBinaryContent(t *testing.T) {
 	t.Parallel()
 
-	rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AcmeCorp`}}, aspis.Scope{Paths: []string{"**"}})
-	rep := run(t, rule, map[string]string{"blob.txt": "\x00AcmeCorp\n", "clean.txt": "clean\n"}, "")
-	if len(rep.Findings) != 0 {
-		t.Fatalf("expected binary content not to be scanned, got %+v", rep.Findings)
+	// The key is assembled at run time so this file does not itself carry one for INV-006 to find.
+	key := "AKIA" + "ABCDEFGHIJKLMNOP"
+	cases := []struct {
+		name    string
+		content string
+		line    int
+	}{
+		{name: "leading NUL in a dotenv", content: "\x00AWS_KEY=" + key + "\n", line: 1},
+		{name: "NUL on an earlier line", content: "a: 1\n\x00\x00\x00\nkey: " + key + "\n", line: 3},
+		{name: "secret among binary bytes", content: "\x89PNG\r\n\x1a\n\x00\x00\xff\xfe" + key + "\x00\x01", line: 3},
 	}
-	if len(rep.Notes) != 1 || rep.Notes[0].Path != "blob.txt" || !strings.Contains(rep.Notes[0].Message, "not scanned") {
-		t.Fatalf("expected one note naming the unscanned file, got %+v", rep.Notes)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AKIA[0-9A-Z]{16}`}}, aspis.Scope{Paths: []string{"**"}})
+			rep := run(t, rule, map[string]string{"secrets.env": tc.content, "clean.txt": "clean\n"}, "")
+			if len(rep.Findings) != 1 || rep.Findings[0].Path != "secrets.env" || rep.Findings[0].Line != tc.line {
+				t.Fatalf("expected one finding at secrets.env:%d, got %+v", tc.line, rep.Findings)
+			}
+			if len(rep.Notes) != 0 {
+				t.Fatalf("expected no note in place of a finding, got %+v", rep.Notes)
+			}
+		})
 	}
 }
 
