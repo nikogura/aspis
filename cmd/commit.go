@@ -96,6 +96,10 @@ func runCommit(cmd *cobra.Command) (err error) {
 	if err != nil {
 		return err
 	}
+	err = unknownGates(set, chg)
+	if err != nil {
+		return err
+	}
 	if len(chg.Files) == 0 && len(chg.Deleted) == 0 {
 		err = repo.ErrNothingStaged
 		return err

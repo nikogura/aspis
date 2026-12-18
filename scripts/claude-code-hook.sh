@@ -30,7 +30,8 @@
 # it, when a program that is not a known reader names it, when git rm or git mv names it, when an
 # assignment holds it for a later command, or when xargs carries it into a program that is not a reader.
 # A reader is known by its bare name or its system path, not by a basename the agent can give a script;
-# aspis is a reader only as the installed binary or the tree's own build. A gate file named in a form the
+# aspis is a reader only as the installed binary or the tree's own build. A reader given a flag that makes
+# it write, or a sed or awk program that names a gate file, is not a reader. A gate file named in a form the
 # hook cannot resolve, another user's tilde, a variable, a glob, a brace expansion, or a path with
 # punctuation glued to it, is refused outright rather than guessed at. A cd earlier in the command moves
 # the directory later relative words resolve against, and git -C names the directory its own words do.
@@ -42,10 +43,10 @@
 # the installed, ownership-tested binary, with the identity, the signing key, and the keyring pinned by
 # the system configuration, and the key's passphrase, which only the human can supply. The standing
 # configuration is trusted with nothing a write could weaken, so a write that slips past this hook
-# strengthens a judgement or changes nothing.
+# strengthens a judgement, refuses every judgement until the human removes it, or changes nothing.
 #
 # Allowed git verbs:
-#   reads      status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame
+#   reads      status log diff show archive rev-parse ls-files ls-tree cat-file describe for-each-ref blame
 #              grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev
 #              count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged
 #              annotate help version
@@ -143,9 +144,18 @@ cmd="${cmd//'$IFS'/ }"
 # line to the segments array: quotes removed from what they wrapped, a backslash-newline dropped, a
 # here-document body skipped, and the text cut at every unquoted separator. Inside double quotes a
 # command substitution still begins a new simple command, since the shell runs it there too.
+#
+# Every segment is also kept in words: the same text with whitespace inside quotes held as a unit
+# separator, so a quoted program stays one word. The flat split is what most judgements read, since a
+# quoted string can be a command run by another (bash -c, ssh, xargs); the words are read where the
+# boundary of one argument decides the judgement, such as the program text of sed or awk.
 segments=()
+words=()
+gwords=()
+qsep=$'\x1f'
 split() {
-  local s="$1" n=${#1} i=0 c nx out="" q="" heredoc="" line_start=1
+  local s="$1" n=${#1} i=0 c nx out="" q="" heredoc="" line_start=1 g=""
+  emit() { segments+=("$out"); words+=("$g"); out=""; g=""; }
   while [ $i -lt $n ]; do
     c="${s:$i:1}"
     nx="${s:$((i + 1)):1}"
@@ -164,17 +174,17 @@ split() {
       case "$c" in
         \\)
           if [ "$nx" = $'\n' ]; then i=$((i + 2)); continue; fi
-          out+="$nx"; i=$((i + 2)); continue ;;
+          out+="$nx"; g+="$nx"; i=$((i + 2)); continue ;;
         \'|\") q="$c"; i=$((i + 1)); continue ;;
         \`|';'|'|'|'&'|'('|')'|$'\n')
-          segments+=("$out"); out=""; i=$((i + 1)); continue ;;
+          emit; i=$((i + 1)); continue ;;
         '{')
           # A brace group opens a word of its own; a brace inside a word is an expansion and stays.
-          case "$out" in ""|*" ") if [ "$nx" = ' ' ] || [ "$nx" = $'\n' ]; then segments+=("$out"); out=""; i=$((i + 1)); continue; fi ;; esac ;;
+          case "$out" in ""|*" ") if [ "$nx" = ' ' ] || [ "$nx" = $'\n' ]; then emit; i=$((i + 1)); continue; fi ;; esac ;;
         '}')
-          case "$out" in ""|*" "|*";") segments+=("$out"); out=""; i=$((i + 1)); continue ;; esac ;;
+          case "$out" in ""|*" "|*";") emit; i=$((i + 1)); continue ;; esac ;;
         '$')
-          if [ "$nx" = '(' ]; then segments+=("$out"); out=""; i=$((i + 2)); continue; fi ;;
+          if [ "$nx" = '(' ]; then emit; i=$((i + 2)); continue; fi ;;
         '<')
           if [ "$nx" = '<' ]; then
             # A here-document: the word that follows names the terminator; its body is not commands.
@@ -191,29 +201,29 @@ split() {
             local rest tail
             rest="${s:$j}"
             tail="${rest%%$'\n'*}"
-            out+=" $tail"
+            out+=" $tail"; g+=" $tail"
             i=$((j + ${#tail} + 1))
             continue
           fi ;;
       esac
-      out+="$c"; i=$((i + 1)); continue
+      out+="$c"; g+="$c"; i=$((i + 1)); continue
     fi
     # Inside quotes.
     if [ "$c" = "$q" ]; then q=""; i=$((i + 1)); continue; fi
     if [ "$q" = '"' ]; then
       case "$c" in
-        \\) out+="$nx"; i=$((i + 2)); continue ;;
-        \`) segments+=("$out"); out=""; i=$((i + 1)); continue ;;
-        '$') if [ "$nx" = '(' ]; then segments+=("$out"); out=""; i=$((i + 2)); continue; fi ;;
+        \\) out+="$nx"; g+="$nx"; i=$((i + 2)); continue ;;
+        \`) emit; i=$((i + 1)); continue ;;
+        '$') if [ "$nx" = '(' ]; then emit; i=$((i + 2)); continue; fi ;;
       esac
     fi
-    out+="$c"; i=$((i + 1))
+    out+="$c"; case "$c" in ' '|$'\t'|$'\n') g+="$qsep" ;; *) g+="$c" ;; esac; i=$((i + 1))
   done
-  segments+=("$out")
+  emit
 }
 split "$cmd"
 
-allowed_verbs=" status log diff show rev-parse ls-files ls-tree cat-file describe for-each-ref blame grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged annotate help version --version --help add rm mv apply restore reset stash fetch clone init checkout switch branch remote worktree reflog config "
+allowed_verbs=" status log diff show archive rev-parse ls-files ls-tree cat-file describe for-each-ref blame grep shortlog rev-list merge-base var interpret-trailers check-ignore name-rev count-objects diff-tree diff-index ls-remote show-ref cherry range-diff whatchanged annotate help version --version --help add rm mv apply restore reset stash fetch clone init checkout switch branch remote worktree reflog config "
 
 # Programs that only read the files they are given. Not sort, uniq, or xxd, each of which writes to a
 # file named on its command line; sed and find only without their writing flags, judged below.
@@ -237,10 +247,54 @@ reader() {
   listed "$readers" "$name" || return 1
   local a
   case "$name" in
-    sed) for a in "$@"; do case "$a" in -i*|--in-place*|-s) return 1 ;; esac; done ;;
+    sed)
+      for a in "$@"; do case "$a" in -i*|--in-place*|-s|-f*|--file*) return 1 ;; esac; done
+      script_names_gate sed "$@" && return 1 ;;
+    awk)
+      for a in "$@"; do case "$a" in -f*|--file*|-i*|--include*) return 1 ;; esac; done
+      script_names_gate awk "$@" && return 1 ;;
     find) for a in "$@"; do case "$a" in -delete|-exec|-execdir|-ok|-okdir|-fprint*|-fls) return 1 ;; esac; done ;;
+    yq) for a in "$@"; do case "$a" in -i|--inplace|--in-place|-i[a-zA-Z]*) return 1 ;; esac; done ;;
+    git) for a in "$@"; do case "$a" in --output|--output=*|-o|-o?*) return 1 ;; esac; done ;;
+    rg) for a in "$@"; do case "$a" in --pre|--pre=*) return 1 ;; esac; done ;;
   esac
   return 0
+}
+
+# script_names_gate reports whether the program text given to sed or awk names a gate file. Both
+# languages write files and run commands from inside the program (sed's w and e, awk's print > and
+# system()), so a gate path anywhere in the program is a write, while the same path as a file operand
+# is the file being read. The program is every -e value, or for awk -v assignments too, and otherwise
+# the first operand.
+script_names_gate() {
+  local lang="$1"; shift
+  local explicit=no next=no a k
+  # Read the arguments as words when the segment has them, so a quoted program is one argument.
+  for k in "${!gwords[@]}"; do
+    if [ "${gwords[$k]##*/}" = "$lang" ]; then set -- "${gwords[@]:$((k + 1))}"; break; fi
+  done
+  for a in "$@"; do
+    if [ "$next" = yes ]; then
+      gate_token "$a" && return 0
+      next=no; continue
+    fi
+    case "$a" in
+      -e|--expression|-v|--assign) explicit=yes; next=yes ;;
+      -e?*|--expression=*|-v?*|--assign=*) explicit=yes; gate_token "$a" && return 0 ;;
+    esac
+  done
+  [ "$lang" = awk ] && explicit=no
+  [ "$explicit" = yes ] && return 1
+  next=no
+  for a in "$@"; do
+    if [ "$next" = yes ]; then next=no; continue; fi
+    case "$a" in
+      -e|--expression|-v|--assign|-F|-l|--line-length) next=yes ;;
+      -*) ;;
+      *) gate_token "$a" && return 0; return 1 ;;
+    esac
+  done
+  return 1
 }
 
 # judge_git takes the directory git runs in and the tokens after the word git, and refuses anything but
@@ -412,11 +466,18 @@ for segment in "${segments[@]}"; do
 done
 
 judge_segment() {
-  local raw="$1"
+  local raw="$1" grouped="${2:-}"
   local -a tok
   local seg="${raw//>/ }"; seg="${seg//</ }"
   # shellcheck disable=SC2086 # word splitting is the point: the segment is judged as the shell would split it
   set -f; tok=($seg); set +f
+  # The same segment in words, each quoted argument one word with its whitespace restored.
+  gwords=()
+  local gw
+  set -f
+  # shellcheck disable=SC2086 # word splitting is the point: quoted whitespace is held as qsep
+  for gw in $grouped; do gwords+=("${gw//$qsep/ }"); done
+  set +f
   [ ${#tok[@]} -gt 0 ] || return 0
   local word
   # An environment the agent shapes is not one git or gpg may read, wherever the assignment stands, and
@@ -444,7 +505,17 @@ judge_segment() {
       case "$dir" in "~"|"~/"*) dir="$home${dir#"~"}" ;; /*) ;; *) dir="$base/$dir" ;; esac
       base="$(realpath -m -- "$dir")"
       return 0 ;;
-    printf|export|declare|local|readonly|typeset)
+    printf)
+      # printf writes only to standard output unless -v names a variable to hold its result.
+      for t in "${tok[@]:$((idx + 1))}"; do
+        case "$t" in
+          -v*) for t in "${tok[@]:$((idx + 1))}"; do gate_token "$t" && gate_write "$t" "$base"; done; break ;;
+          --) break ;;
+          -*) ;;
+          *) break ;;
+        esac
+      done ;;
+    export|declare|local|readonly|typeset)
       for t in "${tok[@]:$((idx + 1))}"; do gate_token "$t" && gate_write "$t" "$base"; done ;;
   esac
   # A gate file named by a program that is not a reader, or carried into one, is a write.
@@ -478,8 +549,8 @@ judge_segment() {
   return 0
 }
 
-for segment in "${segments[@]}"; do
-  judge_segment "$segment"
+for n in "${!segments[@]}"; do
+  judge_segment "${segments[$n]}" "${words[$n]}"
 done
 
 exit 0

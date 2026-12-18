@@ -137,7 +137,11 @@ and nothing else crosses. Ecosystems come from the repository alone, since a rul
 ecosystem as well as into one; the oracle and the waivers come only from the repository's committed files.
 A `checks:` or `ecosystems:` entry in the standing file is refused by name, and so is a
 `~/.aspis/exceptions.yaml`, rather than ignored; anything in place of the file that is not a regular file,
-a symbolic link or a named pipe, is refused as well. The home directory is the one the password database
+a symbolic link or a named pipe, is refused as well. In either scope, a gate no rule in the installed set
+is enabled by is refused by name, with the file that enabled it, since a misspelled gate would leave the
+rule it meant off in silence; under a narrower set named with `check --rules` it is advice. Every gate
+file, and the rule set and system configuration, is one YAML document, and a second is refused rather
+than dropped. The home directory is the one the password database
 records for the uid, looked up by id with no fallback to `HOME`, which is the author's to set; a user the
 binary cannot find there, as on a host that resolves users through a directory service, has no standing
 configuration, and the commit preview says so. There is no HEAD to read the home scope from, and a

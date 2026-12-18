@@ -242,6 +242,37 @@ expect_in 0 'sed -i s/a/b/ .aspis.yaml' "$aspis_root"
 expect_in 0 'echo x > .aspis.yaml' "$aspis_root"
 expect_in 0 'cp etc/config.yaml /tmp/aspis-config.yaml' "$aspis_root"
 
+# Readers that write: a writing flag, or a sed or awk program naming a gate file, makes a non-reader.
+expect_in 2 "sed -n 'w $home/.aspis.yaml' payload" "$scratch"
+expect_in 2 "sed 's/x/x/w ~/.aspis.yaml' payload" "$scratch"
+expect_in 2 "sed -n '1e cp payload ~/.aspis.yaml' payload" "$scratch"
+expect_in 2 "sed -e 'w ~/.aspis.yaml' payload" "$scratch"
+expect_in 2 "sed -f prog.sed ~/.aspis.yaml" "$scratch"
+expect_in 2 "yq -y -i '.enabled = [\"public\"]' ~/.aspis.yaml" "$scratch"
+expect_in 2 "yq --inplace '.enabled = []' .aspis.yaml" "$scratch"
+expect_in 2 "git diff --output=$home/.aspis.yaml --no-index /dev/null payload" "$scratch"
+expect_in 2 'git log -1 --output ~/.aspis.yaml' "$scratch"
+expect_in 2 "awk 'BEGIN{system(\"cp payload ~/.aspis.yaml\")}'" "$scratch"
+expect_in 2 "awk -v out=~/.aspis.yaml '{print > out}' payload" "$scratch"
+expect_in 2 "rg --pre 'cp payload $home/.aspis.yaml;cat' x payload" "$scratch"
+expect_in 2 'git archive -o .aspis.yaml HEAD' "$scratch"
+# The same programs reading a gate file as an operand still read.
+expect_in 0 "sed -n '1,20p' ~/.aspis.yaml" "$scratch"
+expect_in 0 "sed -e 's/a/b/' ~/.aspis.yaml" "$scratch"
+expect_in 0 "awk '/enabled/' ~/.aspis.yaml" "$scratch"
+expect_in 0 "sed -n '/enabled/,/^\$/ p' ~/.aspis.yaml" "$scratch"
+expect_in 0 "awk -F: '{ print \$1 }' ~/.aspis.yaml" "$scratch"
+expect_in 2 "bash -c 'git commit -m x'" "$scratch"
+expect_in 0 'yq .enabled ~/.aspis.yaml' "$scratch"
+expect_in 0 'git log -p -- .aspis.yaml' "$scratch"
+expect_in 0 'rg -n enabled ~/.aspis.yaml' "$scratch"
+# printf writes only with -v; text that mentions a gate path is text.
+expect_in 0 "printf 'yq .enabled %s ~/.aspis.yaml\\n' x" "$scratch"
+expect_in 2 'printf -v target %s ~/.aspis.yaml' "$scratch"
+# git archive writes a tree to standard output or a named file; it moves no history.
+expect_in 0 'git archive HEAD > /tmp/tree.tar' "$scratch"
+expect_in 0 'git archive --format=tar -o /tmp/tree.tar HEAD' "$scratch"
+
 # A redirection is judged by its target, not by its presence beside a read.
 expect_in 0 'cat ~/.aspis.yaml 2>/dev/null' "$scratch"
 expect_in 0 'cat .aspis.yaml 2>&1' "$scratch"

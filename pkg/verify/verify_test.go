@@ -462,3 +462,16 @@ func TestLoadConfigTreatsAnEmptyFileAsDefaults(t *testing.T) {
 		t.Fatalf("expected defaults from a comments-only file, got %+v %v", c, err)
 	}
 }
+
+// TestLoadConfigIsOneDocument: a second document would drop require_signing and every setting
+// beside it, so the system configuration is refused rather than read in part.
+func TestLoadConfigIsOneDocument(t *testing.T) {
+	t.Parallel()
+
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	write(t, cfg, "tools:\n  git: /usr/bin/git\n---\ncommit:\n  require_signing: true\n")
+	_, err := LoadConfig(cfg)
+	if !errors.Is(err, ErrMultipleDocuments) {
+		t.Fatalf("expected a second document to be refused, got %v", err)
+	}
+}

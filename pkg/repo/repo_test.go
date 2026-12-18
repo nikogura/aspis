@@ -415,3 +415,60 @@ func TestWorkTreeDrift(t *testing.T) {
 		t.Fatalf("expected the modified and the untracked path, got %v %v", paths, err)
 	}
 }
+
+// TestReadIsBoundToTheStagedObject: content is read by the object id the index records, never by
+// handing the path to git's revision parser. A file named "0:README.md" is its own content, not
+// stage zero of README.md, and a file named ":README.md" beside README.md is not ambiguous.
+func TestReadIsBoundToTheStagedObject(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		path  string
+		other string
+	}{
+		{name: "stage prefix", path: "0:README.md", other: "README.md"},
+		{name: "leading colon", path: ":README.md", other: "README.md"},
+		{name: "revision suffix", path: "README.md@{0}", other: "README.md"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := StageFiles(t, map[string]string{tc.other: "clean\n", tc.path: "hidden\n"})
+			c := MustLoad(t, root, "")
+			data, err := c.Read(context.Background(), tc.path)
+			if err != nil {
+				t.Fatalf("expected %s to be read as itself, got: %v", tc.path, err)
+			}
+			if string(data) != "hidden\n" {
+				t.Fatalf("expected the content staged under %s, got %q", tc.path, data)
+			}
+		})
+	}
+}
+
+// TestReadRefusesAPathNotStaged: a path the change does not stage has no content to judge.
+func TestReadRefusesAPathNotStaged(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	c := MustLoad(t, root, "")
+	_, err := c.Read(context.Background(), "b.txt")
+	if !errors.Is(err, ErrNotStaged) {
+		t.Fatalf("expected ErrNotStaged, got %v", err)
+	}
+}
+
+// TestGateFilesAreOneDocument: a second YAML document would be dropped with every gate in it,
+// so a repository's configuration holding one is refused rather than read in part.
+func TestGateFilesAreOneDocument(t *testing.T) {
+	t.Parallel()
+
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	CommitConfig(t, root, ConfigFile, "checks:\n  - name: own\n    run: true\n---\nenabled: [dco]\n")
+	_, err := Load(context.Background(), root, "")
+	if !errors.Is(err, ErrMultipleDocuments) {
+		t.Fatalf("expected a second document to be refused, got %v", err)
+	}
+}

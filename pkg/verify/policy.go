@@ -124,6 +124,10 @@ const DefaultTruststore = "/etc/aspis/truststore.asc"
 // ErrInvalidPolicy is returned, wrapped, when a mode is not in the vocabulary.
 var ErrInvalidPolicy = errors.New("invalid verification policy")
 
+// ErrMultipleDocuments is returned, wrapped, when the system configuration holds more than one
+// YAML document. Only the first would be read, so the rest would be ignored without a word.
+var ErrMultipleDocuments = errors.New("holds more than one YAML document; the system configuration is one document")
+
 // DefaultPolicy verifies whatever sidecars are present and requires none.
 func DefaultPolicy() (p Policy) {
 	p = Policy{Truststore: DefaultTruststore, Checksum: ModeOptional, Signature: ModeOptional, Attestation: ModeOptional}
@@ -165,6 +169,14 @@ func LoadConfig(path string) (cfg Config, err error) {
 	}
 	if err != nil {
 		err = fmt.Errorf("failed to decode %s: %w", path, err)
+		return cfg, err
+	}
+	// A second document would be dropped along with every setting in it, require_signing
+	// among them, so it is refused.
+	var extra yaml.Node
+	err = dec.Decode(&extra)
+	if !errors.Is(err, io.EOF) {
+		err = fmt.Errorf("failed to decode %s: %w", path, errors.Join(ErrMultipleDocuments, err))
 		return cfg, err
 	}
 	cfg.Verify = cfg.Verify.merge(read.Verify)

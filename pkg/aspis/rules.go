@@ -11,6 +11,7 @@ import (
 
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,6 +128,13 @@ func ParseRulesIn(data []byte, dir string) (set RuleSet, err error) {
 	err = dec.Decode(&set)
 	if err != nil {
 		err = fmt.Errorf("failed to decode rule set: %w", err)
+		return set, err
+	}
+	// A second document would be dropped along with every rule in it, so it is refused.
+	var extra yaml.Node
+	err = dec.Decode(&extra)
+	if !errors.Is(err, io.EOF) {
+		err = fmt.Errorf("failed to decode rule set: %w", errors.Join(repo.ErrMultipleDocuments, err))
 		return set, err
 	}
 	err = set.Validate()

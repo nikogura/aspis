@@ -178,3 +178,24 @@ func TestHomeDirComesFromThePasswordDatabase(t *testing.T) {
 		t.Fatalf("expected the password database's home, not HOME, got %q %v", home, err)
 	}
 }
+
+// TestUserScopeIsOneDocument: a second document in the standing file is refused, not ignored.
+func TestUserScopeIsOneDocument(t *testing.T) {
+	withUserHome(t, map[string]string{UserConfigFile: "enabled: [dco]\n---\nchecks:\n  - name: x\n    run: true\n"})
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	_, err := Load(context.Background(), root, "")
+	if !errors.Is(err, ErrMultipleDocuments) {
+		t.Fatalf("expected a second standing document to be refused, got %v", err)
+	}
+}
+
+// TestUserScopeBeneathAFileIsAbsent: a regular file where the ~/.aspis directory would be holds
+// nothing beneath it, so there are no standing waivers to refuse, and the load proceeds.
+func TestUserScopeBeneathAFileIsAbsent(t *testing.T) {
+	withUserHome(t, map[string]string{".aspis": "not a directory\n"})
+	root := StageFiles(t, map[string]string{"a.txt": "a\n"})
+	_, err := Load(context.Background(), root, "")
+	if err != nil {
+		t.Fatalf("expected a file at ~/.aspis to mean no standing waivers, got %v", err)
+	}
+}

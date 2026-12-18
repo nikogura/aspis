@@ -4,7 +4,6 @@
 package checks
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/nikogura/aspis/pkg/aspis"
@@ -37,55 +37,138 @@ func (regexForbid) Run(ctx context.Context, rule aspis.Rule, chg *repo.Change) (
 		// Every selected file is scanned, whatever its bytes. A pattern rule that skipped content
 		// it judged binary would pass a secret behind one NUL byte, so there is no such judgement
 		// to make: a match in a real binary is a finding the human waives or the author removes.
-		var found []Finding
-		found, err = scanLines(path, data, rule.Check.AllowMarker, patterns)
-		if err != nil {
-			return findings, err
+		findings = append(findings, scanLines(path, data, rule.Check.AllowMarker, patterns, rawText)...)
+		// Text in UTF-16 puts a NUL beside every ASCII character, so no pattern matches its raw
+		// bytes. Such a file is decoded and scanned again as the text it is.
+		decoded, wide := decodeUTF16(data)
+		if wide {
+			findings = append(findings, scanLines(path, decoded, rule.Check.AllowMarker, patterns, utf16Text)...)
 		}
-		findings = append(findings, found...)
 	}
 	// The message is scanned without the allow marker. A marker in a file is reviewed where it
 	// sits; a marker in the message body is written by the author the rule guards against and
 	// shown to nobody before the commit, so the message is never allowed to waive its own scan.
 	if rule.Scope.Commit && chg.Message != "" {
-		var found []Finding
-		found, err = scanLines("commit", []byte(chg.Message), "", patterns)
-		if err != nil {
-			return findings, err
-		}
-		findings = append(findings, found...)
+		findings = append(findings, scanLines("commit", []byte(chg.Message), "", patterns, rawText)...)
 	}
 	return findings, err
 }
 
-func scanLines(path string, data []byte, allowMarker string, patterns []*regexp.Regexp) (findings []Finding, err error) {
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+// decodeUTF16 returns data decoded from UTF-16 to UTF-8 when it is UTF-16 text: when it opens
+// with a byte-order mark, or when, with no mark, NULs fill one byte of every pair and almost
+// none of the other through its first kilobyte, the shape ASCII text takes in UTF-16 without a
+// mark. Anything else is not decoded, and the raw scan stands alone.
+func decodeUTF16(data []byte) (decoded []byte, wide bool) {
+	var bigEndian bool
+	body := data
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		body = data[2:]
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		body, bigEndian = data[2:], true
+	default:
+		var found bool
+		bigEndian, found = unmarkedUTF16(data)
+		if !found {
+			return decoded, wide
+		}
+	}
+	units := make([]uint16, 0, len(body)/2)
+	for i := 0; i+1 < len(body); i += 2 {
+		if bigEndian {
+			units = append(units, uint16(body[i])<<8|uint16(body[i+1]))
+			continue
+		}
+		units = append(units, uint16(body[i+1])<<8|uint16(body[i]))
+	}
+	decoded = []byte(string(utf16.Decode(units)))
+	wide = true
+	return decoded, wide
+}
+
+// unmarkedUTF16 reports whether data reads as UTF-16 with no byte-order mark, and in which byte
+// order: at least nine pairs in ten carry a NUL on one side and at most one in a hundred on the
+// other, over the first kilobyte.
+func unmarkedUTF16(data []byte) (bigEndian bool, found bool) {
+	sample := data[:min(len(data), 1024)]
+	pairs := len(sample) / 2
+	if pairs < 4 {
+		return bigEndian, found
+	}
+	var even, odd int
+	for i := 0; i+1 < len(sample); i += 2 {
+		if sample[i] == 0 {
+			even++
+		}
+		if sample[i+1] == 0 {
+			odd++
+		}
+	}
+	switch {
+	case odd*10 >= pairs*9 && even*100 <= pairs:
+		found = true
+	case even*10 >= pairs*9 && odd*100 <= pairs:
+		bigEndian, found = true, true
+	}
+	return bigEndian, found
+}
+
+// textEncoding says how the scanned text was read from the file, so a finding names it and its
+// reproduction reads the file the same way.
+type textEncoding int
+
+const (
+	rawText textEncoding = iota
+	utf16Text
+)
+
+func (e textEncoding) note() (note string) {
+	if e == utf16Text {
+		note = " (in UTF-16 text)"
+	}
+	return note
+}
+
+func (e textEncoding) reproduction(pattern string, path string) (command string) {
+	command = fmt.Sprintf("grep -naE %q %s", pattern, path)
+	if e == utf16Text {
+		command = fmt.Sprintf("iconv -f UTF-16 -t UTF-8 %s | grep -nE %q", path, pattern)
+	}
+	return command
+}
+
+// scanLines matches every line of data against the patterns. Lines are found by walking the
+// buffer for newlines, with no limit on a line's length: Go's regular expressions run in linear
+// time, so a minified bundle or a run of zero bytes is scanned like any other line rather than
+// refusing the judgement with an error no waiver can answer.
+func scanLines(path string, data []byte, allowMarker string, patterns []*regexp.Regexp, encoding textEncoding) (findings []Finding) {
 	line := 0
-	for scanner.Scan() {
+	for rest := data; len(rest) > 0; {
 		line++
-		text := scanner.Text()
-		if allowMarker != "" && strings.Contains(text, allowMarker) {
+		text := rest
+		end := bytes.IndexByte(rest, '\n')
+		if end >= 0 {
+			text, rest = rest[:end], rest[end+1:]
+		} else {
+			rest = nil
+		}
+		text = bytes.TrimSuffix(text, []byte{'\r'})
+		if allowMarker != "" && bytes.Contains(text, []byte(allowMarker)) {
 			continue
 		}
 		for _, re := range patterns {
-			if re.MatchString(text) {
+			if re.Match(text) {
 				findings = append(findings, Finding{
 					Path:         path,
 					Line:         line,
-					Message:      fmt.Sprintf("matches forbidden pattern %q", re.String()),
-					Reproduction: fmt.Sprintf("grep -nE %q %s", re.String(), path),
+					Message:      fmt.Sprintf("matches forbidden pattern %q%s", re.String(), encoding.note()),
+					Reproduction: encoding.reproduction(re.String(), path),
 				})
 				break
 			}
 		}
 	}
-	err = scanner.Err()
-	if err != nil {
-		err = fmt.Errorf("failed to scan %s: %w", path, err)
-		return findings, err
-	}
-	return findings, err
+	return findings
 }
 
 func compilePatterns(rule aspis.Rule) (patterns []*regexp.Regexp, err error) {

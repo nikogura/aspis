@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nikogura/aspis/pkg/repo"
 )
 
 func TestLoadRulesShippedSet(t *testing.T) {
@@ -198,5 +200,21 @@ func TestRuleSetRefusesUnknownFields(t *testing.T) {
 	_, err := ParseRules([]byte("version: 1\nrules:\n  - id: X\n    title: x\n    tier: invariant\n    kind: mechanical\n    rationale: r\n    check:\n      type: regex-forbid\n      patterns_form: [\"x\"]\n"))
 	if err == nil || !strings.Contains(err.Error(), "patterns_form") {
 		t.Fatalf("expected the misspelled key to be refused by name, got %v", err)
+	}
+}
+
+// TestRuleSetIsOneDocument: a second document would be dropped with every rule in it, so the
+// rule set is refused rather than loaded in part.
+func TestRuleSetIsOneDocument(t *testing.T) {
+	t.Parallel()
+
+	one := "version: 1\nrules:\n  - id: X\n    title: x\n    tier: invariant\n    kind: mechanical\n    rationale: r\n    check:\n      type: regex-forbid\n      patterns: [\"x\"]\n"
+	_, err := ParseRules([]byte(one + "---\n" + one))
+	if !errors.Is(err, repo.ErrMultipleDocuments) {
+		t.Fatalf("expected a second document to be refused, got %v", err)
+	}
+	_, err = ParseRules([]byte(one))
+	if err != nil {
+		t.Fatalf("expected one document to load, got %v", err)
 	}
 }

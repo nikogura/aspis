@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -47,6 +49,39 @@ var ErrFindings = errors.New("the change does not pass")
 type verdict struct {
 	change repo.Change
 	report checks.Report
+}
+
+// ErrUnknownGate is returned, wrapped, when a configuration enables a gate no rule is enabled
+// by. A misspelled gate brings nothing into force, so the rule the human meant to enable would
+// stay off in silence.
+var ErrUnknownGate = errors.New("enables a gate no rule in the rule set is enabled by")
+
+// unknownGates refuses every enabled gate that no rule in set names, saying which file
+// enabled it.
+func unknownGates(set aspis.RuleSet, chg repo.Change) (err error) {
+	known := make(map[string]bool, len(set.Rules))
+	for _, rule := range set.Rules {
+		if rule.Scope.EnabledBy != "" {
+			known[rule.Scope.EnabledBy] = true
+		}
+	}
+	var unknown []string
+	for gate := range chg.Enabled {
+		if known[gate] {
+			continue
+		}
+		source := repo.ConfigFile
+		if standing(chg, gate) {
+			source = "~/" + repo.UserConfigFile
+		}
+		unknown = append(unknown, fmt.Sprintf("%q (%s)", gate, source))
+	}
+	if len(unknown) == 0 {
+		return err
+	}
+	sort.Strings(unknown)
+	err = fmt.Errorf("%w: %s", ErrUnknownGate, strings.Join(unknown, ", "))
+	return err
 }
 
 // loadChange reads the staged change in the working directory, with the message in
@@ -94,6 +129,16 @@ func runCheck(cmd *cobra.Command) (err error) {
 	chg, err = loadChange(cmd, checkMessageFile)
 	if err != nil {
 		return err
+	}
+	// A gate is judged against the installed set, the one a commit runs. A narrower set named
+	// with --rules may not know a gate the installed one does, so there it is advice.
+	gateErr := unknownGates(set, chg)
+	if gateErr != nil && rulesFile == installedRules {
+		err = gateErr
+		return err
+	}
+	if gateErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "aspis: %v\n", gateErr)
 	}
 	var v verdict
 	v, err = judge(cmd, set, chg)

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -85,6 +86,10 @@ type Change struct {
 	// refusal caused by one of them can name where it came from.
 	StandingGates []string
 	contents      map[string][]byte
+	// blobs maps each path with content to the object id the index records for it, read in
+	// the same listing as the paths. Content is read by that id and never by name, so what a
+	// rule judges is the object that lands under the path it was told it is judging.
+	blobs map[string]string
 }
 
 // ErrNotRepository is returned, wrapped, when root is not inside a git work tree.
@@ -124,7 +129,7 @@ func Load(ctx context.Context, root string, messagePath string) (c Change, err e
 	if err != nil {
 		return c, err
 	}
-	c.Files, c.Deleted, err = stagedPaths(ctx, c.Root)
+	c.Files, c.Deleted, c.blobs, err = stagedPaths(ctx, c.Root)
 	if err != nil {
 		return c, err
 	}
@@ -208,14 +213,24 @@ func union(first []string, second []string) (all []string) {
 	return all
 }
 
-// Read returns the staged content of path, as it will be committed.
+// ErrNotStaged is returned, wrapped, when content is asked for a path the change does not stage.
+var ErrNotStaged = errors.New("path is not staged with content")
+
+// Read returns the staged content of path, as it will be committed. The content is the object
+// the index records for the path, read by its id. A path is never handed to git's revision
+// parser, where a name such as "0:README.md" would mean the stage-zero entry of another file.
 func (c *Change) Read(ctx context.Context, path string) (data []byte, err error) {
 	var cached bool
 	data, cached = c.contents[path]
 	if cached {
 		return data, err
 	}
-	data, err = git(ctx, c.Root, "show", ":"+path)
+	id, staged := c.blobs[path]
+	if !staged {
+		err = fmt.Errorf("failed to read staged content of %s: %w", path, ErrNotStaged)
+		return data, err
+	}
+	data, err = git(ctx, c.Root, "cat-file", "blob", id)
 	if err != nil {
 		err = fmt.Errorf("failed to read staged content of %s: %w", path, err)
 		return data, err
@@ -535,7 +550,8 @@ func userFile(name string) (data []byte, present bool, err error) {
 	path := filepath.Join(home, name)
 	var info os.FileInfo
 	info, err = os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	// A parent that is not a directory holds nothing, so a file beneath it is absent.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		err = nil
 		return data, present, err
 	}
@@ -705,16 +721,35 @@ func inIndex(ctx context.Context, root string, name string) (staged bool, err er
 }
 
 // decodeStrict decodes YAML and refuses any field the target does not declare. A misspelled key
-// in a file that governs the gate must fail loudly, never silently do nothing.
+// in a file that governs the gate must fail loudly, never silently do nothing, and so must a
+// second document, which a single decode would drop along with every gate it enables.
 func decodeStrict(data []byte, target any) (err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	err = dec.Decode(target)
 	if errors.Is(err, io.EOF) {
 		err = nil
+		return err
 	}
+	if err != nil {
+		return err
+	}
+	var extra yaml.Node
+	err = dec.Decode(&extra)
+	if errors.Is(err, io.EOF) {
+		err = nil
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	err = ErrMultipleDocuments
 	return err
 }
+
+// ErrMultipleDocuments is returned when a gate file holds more than one YAML document. Only the
+// first would be read, so the rest would be ignored without a word.
+var ErrMultipleDocuments = errors.New("holds more than one YAML document; a gate file is one document")
 
 // TopLevel returns the root of the work tree containing dir.
 func TopLevel(ctx context.Context, dir string) (root string, err error) {
@@ -765,28 +800,49 @@ var ErrUnjudgeableState = errors.New("the index holds a path in a state the gate
 // stagedPaths lists every path the index changes against HEAD, by state. Rename detection is
 // off, so a renamed file is an addition and a deletion and the old path is seen; a type change,
 // such as a file replaced by a symbolic link, is content to be read like any other. Any state not
-// named here refuses the change.
-func stagedPaths(ctx context.Context, root string) (files []string, deleted []string, err error) {
+// named here refuses the change. Each path with content is listed with the object id the index
+// records for it, so the content judged is bound to the listing judged.
+func stagedPaths(ctx context.Context, root string) (files []string, deleted []string, blobs map[string]string, err error) {
 	var out []byte
-	out, err = git(ctx, root, "diff", "--cached", "--name-status", "--no-renames", "-z")
+	out, err = git(ctx, root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z")
 	if err != nil {
 		err = fmt.Errorf("failed to list staged paths: %w", err)
-		return files, deleted, err
+		return files, deleted, blobs, err
 	}
+	blobs = make(map[string]string)
 	fields := bytes.Split(out, []byte{0})
 	for i := 0; i+1 < len(fields); i += 2 {
-		status, path := string(fields[i]), string(fields[i+1])
+		path := string(fields[i+1])
+		var id, status string
+		id, status, err = rawEntry(string(fields[i]), path)
+		if err != nil {
+			return files, deleted, blobs, err
+		}
 		switch status {
 		case "A", "M", "T":
 			files = append(files, path)
+			blobs[path] = id
 		case "D":
 			deleted = append(deleted, path)
 		default:
 			err = fmt.Errorf("%w: %s is in state %q", ErrUnjudgeableState, path, status)
-			return files, deleted, err
+			return files, deleted, blobs, err
 		}
 	}
-	return files, deleted, err
+	return files, deleted, blobs, err
+}
+
+// rawEntry parses one line of git's raw diff format, ":<old mode> <new mode> <old id> <new id>
+// <status>", into the id the index records and the status. A line of any other shape refuses
+// the change rather than being read as something it is not.
+func rawEntry(line string, path string) (id string, status string, err error) {
+	parts := strings.Fields(strings.TrimPrefix(line, ":"))
+	if !strings.HasPrefix(line, ":") || len(parts) != 5 {
+		err = fmt.Errorf("%w: %s is listed as %q", ErrUnjudgeableState, path, line)
+		return id, status, err
+	}
+	id, status = parts[3], parts[4]
+	return id, status, err
 }
 
 // ErrOperationInProgress is returned, wrapped, when the repository is in the middle of a merge,

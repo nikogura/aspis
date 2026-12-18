@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nikogura/aspis/pkg/aspis"
 	"github.com/nikogura/aspis/pkg/checks"
 	"github.com/nikogura/aspis/pkg/repo"
 )
@@ -142,5 +143,58 @@ func TestWriteJSONCountsFilesAndDeletionsApart(t *testing.T) {
 	}
 	if !doc.Pass || doc.Files != 2 || doc.Deleted != 1 {
 		t.Fatalf("expected pass with 2 files and 1 deletion, got %+v", doc)
+	}
+}
+
+// TestUnknownGatesAreRefusedByName: a gate no rule is enabled by brings nothing into force, so a
+// misspelling would leave the rule the human meant off in silence. It is refused, naming the
+// file that enabled it.
+func TestUnknownGatesAreRefusedByName(t *testing.T) {
+	t.Parallel()
+
+	set := aspis.RuleSet{Rules: []aspis.Rule{{ID: "INV-005", Scope: aspis.Scope{EnabledBy: "dco"}}, {ID: "X"}}}
+	cases := []struct {
+		name    string
+		enabled map[string]bool
+		home    []string
+		want    string
+	}{
+		{name: "known", enabled: map[string]bool{"dco": true}},
+		{name: "repository typo", enabled: map[string]bool{"dc0": true}, want: `"dc0" (.aspis.yaml)`},
+		{name: "standing typo", enabled: map[string]bool{"DCO": true}, home: []string{"DCO"}, want: `"DCO" (~/.aspis.yaml)`},
+		{name: "empty gate", enabled: map[string]bool{"": true}, want: `"" (.aspis.yaml)`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := unknownGates(set, repo.Change{Enabled: tc.enabled, StandingGates: tc.home})
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("expected a known gate to pass, got %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUnknownGate) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %s refused by name, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestCheckAdvisesOnUnknownGatesUnderANarrowerSet: a rule set named with --rules may not know a
+// gate the installed set does, so there an unknown gate is advice, not a refusal.
+func TestCheckAdvisesOnUnknownGatesUnderANarrowerSet(t *testing.T) {
+	rules := shippedRules(t)
+	root := repo.StageFiles(t, map[string]string{"notes.txt": "notes\n"})
+	inDir(t, root)
+	repo.CommitConfig(t, root, repo.ConfigFile, "enabled: [dc0]\nchecks:\n  - name: ok\n    run: \"true\"\n")
+	var out, errOut bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&errOut)
+	rootCmd.SetArgs([]string{"check", "--rules", rules, "--message", repo.MessageFile(t, "docs: add notes\n\nSigned-off-by: A B <a@b.c>\n")})
+	_ = rootCmd.Execute()
+	if !strings.Contains(errOut.String(), `"dc0" (.aspis.yaml)`) {
+		t.Fatalf("expected advice naming the unknown gate, got:\n%s\n%s", out.String(), errOut.String())
 	}
 }

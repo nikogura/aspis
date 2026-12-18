@@ -585,3 +585,69 @@ func TestMarkdownHeadingsTrackFencesAsCommonMarkDoes(t *testing.T) {
 		t.Fatalf("expected exactly one finding on line 20, got %+v", rep.Findings)
 	}
 }
+
+// encodeUTF16 encodes text as UTF-16 in the given byte order, with or without a byte-order mark.
+func encodeUTF16(text string, bigEndian bool, mark bool) (encoded string) {
+	var out []byte
+	if mark && bigEndian {
+		out = append(out, 0xfe, 0xff)
+	}
+	if mark && !bigEndian {
+		out = append(out, 0xff, 0xfe)
+	}
+	for _, r := range text {
+		if bigEndian {
+			out = append(out, 0, byte(r))
+			continue
+		}
+		out = append(out, byte(r), 0)
+	}
+	encoded = string(out)
+	return encoded
+}
+
+// TestRegexForbidDecodesUTF16Text: text in UTF-16, as Windows tools write it, puts a NUL beside
+// every ASCII character, so its raw bytes match nothing; it is decoded and scanned as the text
+// it is, with or without a byte-order mark, in either byte order.
+func TestRegexForbidDecodesUTF16Text(t *testing.T) {
+	t.Parallel()
+
+	key := "AKIA" + "ABCDEFGHIJKLMNOP"
+	text := "# credentials\r\nAWS_KEY=" + key + "\r\n"
+	cases := []struct {
+		name      string
+		bigEndian bool
+		mark      bool
+	}{
+		{name: "little-endian with mark", mark: true},
+		{name: "big-endian with mark", bigEndian: true, mark: true},
+		{name: "little-endian without mark"},
+		{name: "big-endian without mark", bigEndian: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AKIA[0-9A-Z]{16}`}}, aspis.Scope{Paths: []string{"**"}})
+			rep := run(t, rule, map[string]string{"creds.env": encodeUTF16(text, tc.bigEndian, tc.mark)}, "")
+			if len(rep.Findings) != 1 || rep.Findings[0].Line != 2 || !strings.Contains(rep.Findings[0].Message, "UTF-16") || !strings.Contains(rep.Findings[0].Reproduction, "iconv") {
+				t.Fatalf("expected one finding on line 2 of the decoded text, got %+v", rep.Findings)
+			}
+		})
+	}
+}
+
+// TestRegexForbidScansLinesOfAnyLength: content with no newline for more than the old 10 MiB
+// cap, such as a zero-padded image or a large single-line source map, is scanned rather than
+// refusing the judgement with an error no waiver can answer, and a secret at its end is found.
+func TestRegexForbidScansLinesOfAnyLength(t *testing.T) {
+	t.Parallel()
+
+	key := "AKIA" + "ABCDEFGHIJKLMNOP"
+	long := strings.Repeat("\x00", 11<<20)
+	rule := mechanical("T", aspis.Check{Type: "regex-forbid", Patterns: []string{`AKIA[0-9A-Z]{16}`}}, aspis.Scope{Paths: []string{"**"}})
+	rep := run(t, rule, map[string]string{"solid.bin": long, "app.js.map": strings.Repeat("a", 11<<20) + key}, "")
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != "app.js.map" || rep.Findings[0].Line != 1 {
+		t.Fatalf("expected the long files scanned and the key found, got %+v", rep.Findings)
+	}
+}
